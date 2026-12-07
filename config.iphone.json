@@ -5,7 +5,7 @@
   "prime_on_first_run": true,
   "purge_seen_days": 30,
   "max_alerts_per_cycle": 8,
-  "max_alerts_per_hour": 5,
+  "max_alerts_per_hour": 6,
   "quiet_hours": [
     "23:30",
     "07:00"
@@ -255,6 +255,115 @@
         "vide|empty"
       ],
       "price_max_total": 32,
+      "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "Armani Exchange",
+      "query": "armani exchange",
+      "params": {
+        "price_to": 18
+      },
+      "ban_words": [
+        "casquette|bonnet|chaussette|ceinture",
+        "enfant|kids|bebe",
+        "replique|fake|dupe|copie|clone|contrefacon",
+        "defaut|hs|casse|troue|tache|dechire"
+      ],
+      "price_max_total": 24,
+      "deal_percent_below_median": 45,
+      "require_deal": true
+    },
+    {
+      "name": "Bershka pièces fortes",
+      "query": "bershka",
+      "params": {
+        "price_to": 8
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache|dechire",
+        "replique|fake"
+      ],
+      "price_max_total": 12,
+      "deal_percent_below_median": 45,
+      "require_deal": true
+    },
+    {
+      "name": "Lots Bershka",
+      "query": "bershka lot",
+      "params": {
+        "price_from": 4,
+        "price_to": 16
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache",
+        "vide|empty"
+      ],
+      "price_max_total": 22,
+      "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "Pull&Bear pièces fortes",
+      "query": "pull bear",
+      "params": {
+        "price_to": 7
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache|dechire",
+        "replique|fake"
+      ],
+      "price_max_total": 11,
+      "deal_percent_below_median": 45,
+      "require_deal": true
+    },
+    {
+      "name": "Lots Pull&Bear",
+      "query": "pull bear lot",
+      "params": {
+        "price_from": 4,
+        "price_to": 15
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache",
+        "vide|empty"
+      ],
+      "price_max_total": 21,
+      "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "Uniqlo pièces fortes",
+      "query": "uniqlo",
+      "params": {
+        "price_to": 12
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache|dechire",
+        "replique|fake"
+      ],
+      "price_max_total": 17,
+      "deal_percent_below_median": 45,
+      "require_deal": true
+    },
+    {
+      "name": "Lots Uniqlo",
+      "query": "uniqlo lot",
+      "params": {
+        "price_from": 6,
+        "price_to": 20
+      },
+      "ban_words": [
+        "enfant|kids|bebe|garcon|fille",
+        "defaut|hs|casse|troue|tache",
+        "vide|empty"
+      ],
+      "price_max_total": 27,
       "deal_percent_below_median": 40,
       "require_deal": true
     }
