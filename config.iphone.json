@@ -1,0 +1,66 @@
+{
+  "domain": "www.vinted.fr",
+
+  "interval_seconds": 300,
+  "pages": 1,
+  "prime_on_first_run": true,
+  "purge_seen_days": 30,
+  "max_alerts_per_cycle": 30,
+  "pause_between_requests": [2, 5],
+
+  "telegram": {
+    "enabled": false,
+    "bot_token": "",
+    "chat_id": "",
+    "send_photos": true
+  },
+
+  "ntfy": {
+    "enabled": false,
+    "topic": "",
+    "server": "https://ntfy.sh"
+  },
+
+  "discord": {
+    "enabled": false,
+    "webhook_url": ""
+  },
+
+  "macos_notify": false,
+  "linux_notify": false,
+  "webhook_url": "",
+  "log_file": "",
+
+  "searches": [
+    {
+      "name": "PS5",
+      "query": "ps5 slim",
+      "params": {
+        "price_to": 280
+      },
+      "ban_words": ["manette", "jeu", "game", "controller", "defekt", "casse|hs", "reparation", "coque", "support", "facade"],
+      "price_max_total": 300,
+      "deal_percent_below_median": 25
+    },
+    {
+      "name": "AirPods Pro",
+      "query": "airpods pro",
+      "params": {
+        "price_to": 120
+      },
+      "ban_words": ["coque", "etui", "case|hulle", "hülle", "boite vide", "notice", "droit seul", "gauche seul", "hs|casse", "reparation", "contrefacon|fake|replique|copie|clone", "guess"],
+      "deal_percent_below_median": 30
+    },
+    {
+      "name": "Lego",
+      "query": "lego",
+      "params": {
+        "price_from": 10,
+        "price_to": 80
+      },
+      "require_words": ["lego"],
+      "ban_words": ["figurine seule", "notice seule", "vide|empty", "replique|fake"],
+      "deal_percent_below_median": 30
+    }
+  ]
+}
