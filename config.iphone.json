@@ -5,11 +5,8 @@
   "prime_on_first_run": true,
   "purge_seen_days": 30,
   "max_alerts_per_cycle": 10,
-  "max_alerts_per_hour": 20,
-  "quiet_hours": [
-    "23:30",
-    "07:00"
-  ],
+  "max_alerts_per_hour": 30,
+  "quiet_hours": [],
   "dedupe_alerts_days": 3,
   "pause_between_requests": [
     2,
