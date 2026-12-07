@@ -13,7 +13,7 @@
     5
   ],
   "sold_tracking": {
-    "enabled": true,
+    "enabled": false,
     "threshold_minutes": 120,
     "sweep_every_minutes": 10,
     "min_checks": 2,
@@ -222,8 +222,7 @@
       ],
       "price_max_total": 25,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Zara satin / pièces fortes",
@@ -238,8 +237,7 @@
       ],
       "price_max_total": 20,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Lots Zara",
@@ -255,8 +253,7 @@
       ],
       "price_max_total": 32,
       "deal_percent_below_median": 40,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Armani Exchange",
@@ -272,8 +269,7 @@
       ],
       "price_max_total": 24,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Bershka pièces fortes",
@@ -288,8 +284,7 @@
       ],
       "price_max_total": 12,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Lots Bershka",
@@ -305,8 +300,7 @@
       ],
       "price_max_total": 22,
       "deal_percent_below_median": 40,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Pull&Bear pièces fortes",
@@ -321,8 +315,7 @@
       ],
       "price_max_total": 11,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Lots Pull&Bear",
@@ -338,8 +331,7 @@
       ],
       "price_max_total": 21,
       "deal_percent_below_median": 40,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Uniqlo pièces fortes",
@@ -354,8 +346,7 @@
       ],
       "price_max_total": 17,
       "deal_percent_below_median": 45,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     },
     {
       "name": "Lots Uniqlo",
@@ -371,8 +362,7 @@
       ],
       "price_max_total": 27,
       "deal_percent_below_median": 40,
-      "require_deal": true,
-      "fast_sale_threshold_minutes": 180
+      "require_deal": true
     }
   ],
   "max_alerts_per_search_per_hour": 2
