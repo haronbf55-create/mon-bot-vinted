@@ -178,22 +178,6 @@
       "require_deal": true
     },
     {
-      "name": "UGG",
-      "query": "ugg",
-      "params": {
-        "price_to": 40
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "porte cle|porte-cles|mini keychain",
-        "contrefacon|fake|replique|dupe|clone",
-        "defaut|hs|casse|troue|tache"
-      ],
-      "price_max_total": 50,
-      "deal_percent_below_median": 45,
-      "require_deal": true
-    },
-    {
       "name": "Maillot de foot",
       "query": "maillot foot",
       "params": {
@@ -205,53 +189,6 @@
         "defaut|hs|casse|troue|tache"
       ],
       "price_max_total": 18,
-      "deal_percent_below_median": 40,
-      "require_deal": true
-    },
-    {
-      "name": "Zara manteau/veste",
-      "query": "zara manteau",
-      "params": {
-        "price_to": 18
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache|dechire",
-        "replique|fake|contrefacon",
-        "location"
-      ],
-      "price_max_total": 25,
-      "deal_percent_below_median": 45,
-      "require_deal": true
-    },
-    {
-      "name": "Zara satin / pièces fortes",
-      "query": "zara satin",
-      "params": {
-        "price_to": 14
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "defaut|hs|casse|troue|tache",
-        "replique|fake|contrefacon"
-      ],
-      "price_max_total": 20,
-      "deal_percent_below_median": 45,
-      "require_deal": true
-    },
-    {
-      "name": "Lots Zara",
-      "query": "lot zara",
-      "params": {
-        "price_from": 5,
-        "price_to": 25
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache",
-        "vide|empty"
-      ],
-      "price_max_total": 32,
       "deal_percent_below_median": 40,
       "require_deal": true
     },
@@ -269,37 +206,6 @@
       ],
       "price_max_total": 24,
       "deal_percent_below_median": 45,
-      "require_deal": true
-    },
-    {
-      "name": "Bershka pièces fortes",
-      "query": "bershka",
-      "params": {
-        "price_to": 8
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache|dechire",
-        "replique|fake"
-      ],
-      "price_max_total": 12,
-      "deal_percent_below_median": 45,
-      "require_deal": true
-    },
-    {
-      "name": "Lots Bershka",
-      "query": "bershka lot",
-      "params": {
-        "price_from": 4,
-        "price_to": 16
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache",
-        "vide|empty"
-      ],
-      "price_max_total": 22,
-      "deal_percent_below_median": 40,
       "require_deal": true
     },
     {
@@ -362,6 +268,55 @@
       ],
       "price_max_total": 27,
       "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "CP Company",
+      "query": "cp company",
+      "params": {
+        "price_to": 45
+      },
+      "ban_words": [
+        "casquette|bonnet|chaussette|patch|ecusson",
+        "enfant|kids|bebe",
+        "replique|fake|dupe|copie|clone|contrefacon",
+        "defaut|hs|casse|troue|tache|dechire",
+        "goggle jacket"
+      ],
+      "price_max_total": 55,
+      "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "Under Armour",
+      "query": "under armour",
+      "params": {
+        "price_to": 12
+      },
+      "ban_words": [
+        "enfant|kids|bebe",
+        "chaussette|casquette|bonnet|gourde|ballon",
+        "replique|fake|contrefacon",
+        "defaut|hs|casse|troue|tache"
+      ],
+      "price_max_total": 18,
+      "deal_percent_below_median": 40,
+      "require_deal": true
+    },
+    {
+      "name": "Lots Under Armour",
+      "query": "under armour lot",
+      "params": {
+        "price_from": 5,
+        "price_to": 25
+      },
+      "ban_words": [
+        "enfant|kids|bebe",
+        "defaut|hs|casse|troue|tache",
+        "vide|empty"
+      ],
+      "price_max_total": 32,
+      "deal_percent_below_median": 35,
       "require_deal": true
     }
   ],
