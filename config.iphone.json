@@ -4,8 +4,8 @@
   "pages": 1,
   "prime_on_first_run": true,
   "purge_seen_days": 30,
-  "max_alerts_per_cycle": 10,
-  "max_alerts_per_hour": 30,
+  "max_alerts_per_cycle": 15,
+  "max_alerts_per_hour": 40,
   "quiet_hours": [],
   "dedupe_alerts_days": 3,
   "pause_between_requests": [
@@ -365,5 +365,5 @@
       "require_deal": true
     }
   ],
-  "max_alerts_per_search_per_hour": 2
+  "max_alerts_per_search_per_hour": 4
 }
