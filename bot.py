@@ -178,6 +178,14 @@ def load_config(path):
         cfg["ntfy"].update(enabled=True, topic=env_ntfy)
 
     # nom / normalisation des recherches
+    # ventes rapides : suivre les annonces qui disparaissent des résultats
+    cfg.setdefault("sold_tracking", {
+        "enabled": True,
+        "threshold_minutes": 120,
+        "sweep_every_minutes": 30,
+        "min_checks": 2,
+        "max_checks_per_sweep": 30,
+    })
     for w in cfg["searches"]:
         w.setdefault("name", w.get("query") or w.get("url") or "recherche")
         w.setdefault("params", {})
@@ -275,6 +283,28 @@ class Fetcher:
             log(col("yellow", f"   essai {attempt}/{retries} échoué ({last_err}) — nouvelle tentative dans {backoff}s"))
             time.sleep(backoff)
         raise RuntimeError(last_err or "échec inconnu")
+
+    def item_status(self, domain, item_id):
+        """'available' | 'sold' | 'gone' | 'error' — lit la page publique de l'annonce."""
+        self.warm_up(domain)
+        url = f"https://{domain}/items/{item_id}"
+        try:
+            r = self.session.get(url, timeout=30)
+            if r.status_code == 404:
+                return "gone"
+            if r.status_code != 200:
+                return "error"
+            text = r.text
+            if 'SoldOut' in text or '"availability":"OutOfStock"' in text:
+                return "sold"
+            if '"availability":"InStock"' in text:
+                return "available"
+            low = text.lower()
+            if "vous avez rat" in low or "déjà vendu" in low or "article vendu" in low:
+                return "sold"  # page d'annonce remplacée par une suggestion
+            return "gone"
+        except requests.RequestException:
+            return "error"
 
 
 # --------------------------------------------------------------------------- #
@@ -562,6 +592,43 @@ class Notifier:
         except requests.RequestException as exc:
             self._err("discord", str(exc))
 
+    # ----- ventes rapides (annonce partie en < X minutes) -----
+    def fast_sale(self, watch, entry):
+        minutes = entry.get("minutes")
+        price, title, url = entry.get("price"), entry.get("title") or "Annonce", entry.get("url", "")
+        price_s, minutes_s = eur(price), f"{minutes} min" if minutes is not None else "très vite"
+        print(f"\n  {col('cyan', '⚡ VENTE RAPIDE')}  [{watch['name']}]  {title}")
+        print(f"    💰 {price_s} — partie en {col('bold', minutes_s)}")
+        print(f"    🔗 {col('cyan', url)}", flush=True)
+        if self.dry_run:
+            return
+        text = f"⚡ Vente rapide — {watch['name']}\n{title}\n💰 {price_s} — partie en {minutes_s}\n🔗 {url}"
+        tg = self.cfg["telegram"]
+        if tg.get("enabled") and tg.get("bot_token") and tg.get("chat_id"):
+            try:
+                self.session.post(f"https://api.telegram.org/bot{tg['bot_token']}/sendMessage",
+                                  data={"chat_id": tg["chat_id"], "text": text,
+                                        "disable_web_page_preview": "false"}, timeout=15)
+            except requests.RequestException as exc:
+                self._err("telegram", str(exc))
+        n = self.cfg["ntfy"]
+        if n.get("enabled") and n.get("topic"):
+            server = (n.get("server") or "https://ntfy.sh").rstrip("/")
+            try:
+                self.session.post(f"{server}/{n['topic']}", data=text.encode("utf-8"),
+                                  headers={"Title": f"⚡ Vente rapide — {price_s}".encode("utf-8"),
+                                           "Click": url, "Tags": "zap,vinted"}, timeout=15)
+            except requests.RequestException as exc:
+                self._err("ntfy", str(exc))
+        d = self.cfg["discord"]
+        if d.get("enabled") and str(d.get("webhook_url", "")).startswith("http"):
+            try:
+                self.session.post(d["webhook_url"], json={"embeds": [{
+                    "title": f"⚡ Vente rapide — {title}", "url": url,
+                    "description": f"💰 {price_s} — **partie en {minutes_s}**", "color": 0x00bcd4}]}, timeout=15)
+            except requests.RequestException as exc:
+                self._err("discord", str(exc))
+
     # ----- webhook générique -----
     def webhook(self, watch, item, median, pct):
         url = self.cfg.get("webhook_url", "")
@@ -620,10 +687,12 @@ def load_state(path):
             with open(path, encoding="utf-8") as f:
                 state = json.load(f)
             state.setdefault("seen", {})
+            state.setdefault("fast_sales", {})
+            state.setdefault("fast_sale_watch", {})
             return state
         except (json.JSONDecodeError, OSError):
             log(col("yellow", "seen.json illisible — je repars de zéro."))
-    return {"seen": {}}
+    return {"seen": {}, "fast_sales": {}, "fast_sale_watch": {}}
 
 
 def save_state(path, state):
@@ -677,6 +746,45 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             if page < int(cfg["pages"]):
                 notifier_fetcher._sleep()
 
+        # annonces vues lors d'un scan précédent mais absentes de celui-ci :
+        # candidates potentielles à la vente rapide (vérification de statut ensuite)
+        current_ids = {i["id"] for i in items}
+        fsw = state["fast_sale_watch"]
+        st = cfg["sold_tracking"]
+        if st["enabled"]:
+            prev_ids = state.setdefault("_prev_ids", {}).get(watch["name"], [])
+            prev_meta = state.setdefault("_prev_items", {}).get(watch["name"], {})
+            for prev in prev_ids:
+                if prev in current_ids or prev in fsw:
+                    continue
+                meta = prev_meta.get(prev)
+                if not meta:
+                    continue
+                # uniquement les annonces récentes qui disparaissent vite
+                first_seen = state["seen"].get(prev, today_iso())
+                try:
+                    age_min = (dt.datetime.now() - dt.datetime.fromisoformat(first_seen)).total_seconds() / 60
+                except ValueError:
+                    age_min = 999
+                if age_min > int(st["threshold_minutes"]):
+                    continue
+                fsw[prev] = {
+                    "watch": watch["name"],
+                    "title": meta.get("title"),
+                    "price": meta.get("price"),
+                    "total": meta.get("total"),
+                    "url": meta.get("url"),
+                    "domain": domain,
+                    "first_seen": first_seen,
+                    "disappeared_at": today_iso(),
+                    "checks": 0,
+                    "status": "pending",
+                }
+            state["_prev_ids"][watch["name"]] = sorted(current_ids)
+            state["_prev_items"][watch["name"]] = {
+                i["id"]: {"title": (i.get("title") or "")[:80], "price": i.get("price"),
+                          "total": i.get("total"), "url": i.get("url")} for i in items}
+
         # dédoublonne (une même annonce peut apparaître sur 2 pages)
         uniq = {}
         for it in items:
@@ -729,11 +837,96 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
         elif new_items and not first_run:
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
+    # ---- balayage des ventes rapides ----
+    st = cfg["sold_tracking"]
+    if st["enabled"]:
+        now = dt.datetime.now()
+        last_sweep = state.get("last_sweep")
+        due = True
+        if last_sweep:
+            try:
+                due = (now - dt.datetime.fromisoformat(last_sweep)).total_seconds() >= st["sweep_every_minutes"] * 60
+            except ValueError:
+                due = True
+        if due:
+            total_new += sweep_fast_sales(cfg, state, notifier, dry_run)
+            state["last_sweep"] = today_iso()
+
     state["last_run"] = today_iso()
     if not dry_run:
         purge_state(state, cfg["purge_seen_days"])
+        # purge des entrées de vente rapide trop anciennes
+        cutoff = (dt.datetime.now() - dt.timedelta(days=7)).isoformat()
+        state["fast_sales"] = {k: v for k, v in state["fast_sales"].items() if v.get("sold_at", v.get("disappeared_at", cutoff)) >= cutoff}
+        for key in ("_prev_ids", "_prev_items"):
+            for name in list(state.get(key, {})):
+                if name not in {w["name"] for w in cfg["searches"]}:
+                    del state[key][name]
         save_state(cfg_path, state)
     return total_new
+
+
+def sweep_fast_sales(cfg, state, notifier, dry_run):
+    """Vérifie les annonces disparues : vendues sous le seuil = alerte 'vente rapide'."""
+    st = cfg["sold_tracking"]
+    threshold = int(st["threshold_minutes"])
+    fsw = state["fast_sale_watch"]
+    pending = [i for i, e in fsw.items() if e.get("status") == "pending"]
+    if not pending:
+        return 0
+    cap = int(st.get("max_checks_per_sweep", 30))
+    pending.sort(key=lambda i: fsw[i].get("disappeared_at", ""))
+    pending = pending[:cap]
+    if len(fsw) > cap * 2:
+        # on jette les plus anciennes candidates non vérifiées
+        for old_id in [i for i, e in fsw.items() if e.get("status") == "pending"][cap:]:
+            fsw.pop(old_id, None)
+
+    log(col("bold", f"⚡ Vérification ventes rapides : {len(pending)} annonce(s) disparue(s) à contrôler"))
+
+    sold_count = 0
+    for item_id in pending:
+        entry = fsw[item_id]
+        status = notifier_fetcher.item_status(entry["domain"], item_id)
+        notifier_fetcher._sleep()
+
+        if status == "error":
+            continue
+        entry["checks"] += 1
+
+        if status == "sold":
+            entry["status"] = "sold"
+            entry["sold_at"] = today_iso()
+            try:
+                t0 = dt.datetime.fromisoformat(entry["first_seen"])
+                minutes = int((dt.datetime.now() - t0).total_seconds() // 60)
+            except (ValueError, KeyError):
+                minutes = None
+            if minutes is not None and minutes > threshold:
+                fsw.pop(item_id, None)  # vendue, mais pas "rapidement" : rien à signaler
+                continue
+            sold_key = f"{entry.get('watch')}|{item_id}"
+            if sold_key in state["fast_sales"]:
+                continue
+            state["fast_sales"][sold_key] = {
+                "title": entry.get("title"), "price": entry.get("price"),
+                "url": entry.get("url"), "minutes": minutes, "sold_at": today_iso(),
+            }
+            watch = next((w for w in cfg["searches"] if w["name"] == entry.get("watch")), {"name": entry.get("watch", "?")})
+            if not dry_run:
+                notifier.fast_sale(watch, state["fast_sales"][sold_key])
+            else:
+                notifier.fast_sale(watch, state["fast_sales"][sold_key])
+            sold_count += 1
+            fsw.pop(item_id, None)
+        elif status == "available":
+            if entry["checks"] >= int(st["min_checks"]):
+                fsw.pop(item_id, None)  # toujours en vente : simple sortie des résultats, pas une vente
+        else:  # gone définitif
+            fsw.pop(item_id, None)
+
+    log(f"   ⚡ {sold_count} vente(s) rapide(s) détectée(s)")
+    return sold_count
 
 
 notifier_fetcher = None  # initialisé dans main()
