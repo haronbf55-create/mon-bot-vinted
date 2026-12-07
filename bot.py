@@ -139,6 +139,47 @@ def eur(x):
     return f"{x:,.2f} €".replace(",", " ").replace(".", ",")
 
 
+def alert_signature(item):
+    """Signature pour ne pas alerter 2x la même annonce re-mise en ligne (même titre + prix)."""
+    import hashlib
+    key = f"{norm(item.get('title') or '')}|{item.get('price')}"
+    return hashlib.sha1(key.encode()).hexdigest()[:16]
+
+
+def paris_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("Europe/Paris"))
+    except Exception:
+        return dt.datetime.now()
+
+
+def in_quiet_hours(cfg):
+    qh = cfg.get("quiet_hours") or []
+    if len(qh) != 2:
+        return False
+    try:
+        start = dt.datetime.strptime(qh[0], "%H:%M").time()
+        end = dt.datetime.strptime(qh[1], "%H:%M").time()
+    except ValueError:
+        return False
+    now = paris_now().time()
+    if start <= end:
+        return start <= now < end
+    return now >= start or now < end
+
+
+def alerts_last_hour(state):
+    cutoff = (dt.datetime.now() - dt.timedelta(hours=1)).isoformat()
+    return sum(1 for t in state.get("alert_log", []) if t >= cutoff)
+
+
+def record_alert(state, sig):
+    state.setdefault("alert_log", []).append(today_iso())
+    state["alert_log"] = state["alert_log"][-300:]
+    state.setdefault("alert_sig", {})[sig] = today_iso()
+
+
 def today_iso():
     return dt.datetime.now().isoformat(timespec="seconds")
 
@@ -158,6 +199,9 @@ def load_config(path):
     cfg.setdefault("prime_on_first_run", True)
     cfg.setdefault("purge_seen_days", 30)
     cfg.setdefault("max_alerts_per_cycle", 30)
+    cfg.setdefault("max_alerts_per_hour", 0)          # 0 = illimité
+    cfg.setdefault("quiet_hours", [])                 # ex. ["23:00", "07:00"]
+    cfg.setdefault("dedupe_alerts_days", 3)           # anti re-mise en ligne
     cfg.setdefault("pause_between_requests", [2, 5])
     cfg.setdefault("telegram", {"enabled": False})
     cfg.setdefault("ntfy", {"enabled": False})
@@ -704,6 +748,9 @@ def save_state(path, state):
 
 def purge_state(state, days):
     cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat()
+    if "alert_sig" in state:
+        keep = (dt.datetime.now() - dt.timedelta(days=3)).isoformat()
+        state["alert_sig"] = {k: v for k, v in state["alert_sig"].items() if v >= keep}
     before = len(state["seen"])
     state["seen"] = {k: v for k, v in state["seen"].items() if v >= cutoff}
     removed = before - len(state["seen"])
@@ -818,23 +865,52 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                     notifier.telegram_text("Vinted watcher — " + msg)
             continue
 
-        sent = 0
+        # 1) présélection : filtres + badge deal + anti-doublon de re-mise en ligne
+        candidates = []
+        sigs = state.setdefault("alert_sig", {})
         for it in new_items:
             state["seen"][it["id"]] = today_iso()
             if not passes_filters(it, watch, median):
                 continue
             is_deal, pct = deal_info(it, median, watch["deal_percent_below_median"])
+            if watch.get("require_deal", False) and not is_deal:
+                continue
+            sig = alert_signature(it)
+            if sig in sigs:
+                continue
+            candidates.append((pct if pct else 0, it, pct, sig))
+        # 2) tri : les meilleures affaires d'abord
+        candidates.sort(key=lambda c: c[0], reverse=True)
+
+        # 3) envoi avec plafonds (par cycle, par heure) et silence nocturne
+        sent = 0
+        skipped_quota = skipped_quiet = 0
+        for score, it, pct, sig in candidates:
             if sent >= int(cfg["max_alerts_per_cycle"]):
+                skipped_quota += 1
+                continue
+            cap_h = int(cfg.get("max_alerts_per_hour", 0))
+            if cap_h and alerts_last_hour(state) + sent >= cap_h:
+                skipped_quota += 1
+                continue
+            if in_quiet_hours(cfg):
+                skipped_quiet += 1
                 continue
             if not dry_run:
                 notifier.send(watch, it, median, pct)
+                record_alert(state, sig)
             else:
                 notifier.console(watch, it, median, pct)
             sent += 1
             total_new += 1
+
         if sent:
             log(f"   ✅ {sent} alerte(s) envoyée(s)")
-        elif new_items and not first_run:
+        if skipped_quota:
+            log(col("dim", f"   ({skipped_quota} candidate(s) écartée(s) — plafond d'alertes atteint)"))
+        if skipped_quiet:
+            log(col("dim", f"   ({skipped_quiet} candidate(s) en attente — heures calmes)"))
+        if candidate := (not sent and not skipped_quota and not skipped_quiet and new_items and not first_run):
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
     # ---- balayage des ventes rapides ----
@@ -1013,3 +1089,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
