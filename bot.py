@@ -174,10 +174,19 @@ def alerts_last_hour(state):
     return sum(1 for t in state.get("alert_log", []) if t >= cutoff)
 
 
-def record_alert(state, sig):
-    state.setdefault("alert_log", []).append(today_iso())
+def alerts_last_hour_for(state, watch_name):
+    cutoff = (dt.datetime.now() - dt.timedelta(hours=1)).isoformat()
+    return sum(1 for w, t in state.get("alert_log_by_watch", []) if w == watch_name and t >= cutoff)
+
+
+def record_alert(state, sig, watch_name=""):
+    now = today_iso()
+    state.setdefault("alert_log", []).append(now)
     state["alert_log"] = state["alert_log"][-300:]
-    state.setdefault("alert_sig", {})[sig] = today_iso()
+    log_w = state.setdefault("alert_log_by_watch", [])
+    log_w.append([watch_name, now])
+    state["alert_log_by_watch"] = log_w[-600:]
+    state.setdefault("alert_sig", {})[sig] = now
 
 
 def today_iso():
@@ -200,6 +209,10 @@ def load_config(path):
     cfg.setdefault("purge_seen_days", 30)
     cfg.setdefault("max_alerts_per_cycle", 30)
     cfg.setdefault("max_alerts_per_hour", 0)          # 0 = illimité
+    cfg.setdefault("max_alerts_per_search_per_hour", 2)  # équité entre niches
+    # le plafond global effectif = max_alerts_per_hour, sinon (niches x par-niche)
+    if not cfg.get("max_alerts_per_hour"):
+        cfg["max_alerts_per_hour"] = max(6, len(cfg["searches"]) * int(cfg["max_alerts_per_search_per_hour"]))
     cfg.setdefault("quiet_hours", [])                 # ex. ["23:00", "07:00"]
     cfg.setdefault("dedupe_alerts_days", 3)           # anti re-mise en ligne
     cfg.setdefault("pause_between_requests", [2, 5])
@@ -801,6 +814,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
         if st["enabled"]:
             prev_ids = state.setdefault("_prev_ids", {}).get(watch["name"], [])
             prev_meta = state.setdefault("_prev_items", {}).get(watch["name"], {})
+            watch_threshold = int(watch.get("fast_sale_threshold_minutes", st["threshold_minutes"]))
             for prev in prev_ids:
                 if prev in current_ids or prev in fsw:
                     continue
@@ -813,10 +827,11 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                     age_min = (dt.datetime.now() - dt.datetime.fromisoformat(first_seen)).total_seconds() / 60
                 except ValueError:
                     age_min = 999
-                if age_min > int(st["threshold_minutes"]):
+                if age_min > watch_threshold:
                     continue
                 fsw[prev] = {
                     "watch": watch["name"],
+                    "threshold": watch_threshold,
                     "title": meta.get("title"),
                     "price": meta.get("price"),
                     "total": meta.get("total"),
@@ -879,8 +894,22 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             if sig in sigs:
                 continue
             candidates.append((pct if pct else 0, it, pct, sig))
-        # 2) tri : les meilleures affaires d'abord
+        # 2) tri : les meilleures affaires d'abord, mais en alternant les recherches
+        #    (1re passe : la meilleure de chaque niche, puis les 2e, etc.)
         candidates.sort(key=lambda c: c[0], reverse=True)
+        by_watch = {}
+        for cand in candidates:
+            by_watch.setdefault(watch["name"], []).append(cand)
+        interleaved = []
+        rank = 0
+        while any(by_watch.values()):
+            for name in list(by_watch):
+                if by_watch[name]:
+                    interleaved.append(by_watch[name].pop(0))
+            rank += 1
+            if rank > 100:
+                break
+        candidates = interleaved
 
         # 3) envoi avec plafonds (par cycle, par heure) et silence nocturne
         sent = 0
@@ -893,12 +922,16 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             if cap_h and alerts_last_hour(state) + sent >= cap_h:
                 skipped_quota += 1
                 continue
+            cap_w = int(cfg.get("max_alerts_per_search_per_hour", 0))
+            if cap_w and alerts_last_hour_for(state, watch["name"]) >= cap_w:
+                skipped_quota += 1
+                continue
             if in_quiet_hours(cfg):
                 skipped_quiet += 1
                 continue
             if not dry_run:
                 notifier.send(watch, it, median, pct)
-                record_alert(state, sig)
+                record_alert(state, sig, watch["name"])
             else:
                 notifier.console(watch, it, median, pct)
             sent += 1
@@ -978,7 +1011,8 @@ def sweep_fast_sales(cfg, state, notifier, dry_run):
                 minutes = int((dt.datetime.now() - t0).total_seconds() // 60)
             except (ValueError, KeyError):
                 minutes = None
-            if minutes is not None and minutes > threshold:
+            entry_threshold = int(entry.get("threshold", threshold))
+            if minutes is not None and minutes > entry_threshold:
                 fsw.pop(item_id, None)  # vendue, mais pas "rapidement" : rien à signaler
                 continue
             sold_key = f"{entry.get('watch')}|{item_id}"
@@ -989,11 +1023,12 @@ def sweep_fast_sales(cfg, state, notifier, dry_run):
                 "url": entry.get("url"), "minutes": minutes, "sold_at": today_iso(),
             }
             watch = next((w for w in cfg["searches"] if w["name"] == entry.get("watch")), {"name": entry.get("watch", "?")})
-            if not dry_run:
-                notifier.fast_sale(watch, state["fast_sales"][sold_key])
-            else:
-                notifier.fast_sale(watch, state["fast_sales"][sold_key])
-            sold_count += 1
+            in_quiet = in_quiet_hours(cfg) and not dry_run
+            if in_quiet:
+                state["fast_sales"][sold_key]["held"] = True  # envoyée plus tard, ou comptée sans push
+            notifier.fast_sale(watch, state["fast_sales"][sold_key]) if not in_quiet else None
+            if not in_quiet:
+                sold_count += 1
             fsw.pop(item_id, None)
         elif status == "available":
             if entry["checks"] >= int(st["min_checks"]):
@@ -1089,4 +1124,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
