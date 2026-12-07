@@ -1,0 +1,821 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+vinted-watcher — alertes "bonnes affaires" Vinted, en lecture seule, sans compte.
+
+Le bot surveille une ou plusieurs recherches Vinted (comme si tu ouvrais la page
+de recherche dans ton navigateur) et t'envoie une notification pour chaque
+NOUVELLE annonce qui correspond à tes filtres, avec :
+  - le prix affiché ET le prix total frais Vinted inclus,
+  - l'état, la marque, la photo et le lien,
+  - un badge "bonne affaire" si le prix est nettement sous le prix médian
+    des annonces récentes de la même recherche.
+
+Notifications : console (par défaut), Telegram, ntfy (appli téléphone),
+Discord, webhook générique, notification macOS / Linux.
+
+⚠️ Ce bot NE fait PAS d'achat automatique et n'utilise PAS ton compte :
+   il lit seulement les pages publiques de recherche, à un rythme poli.
+   Automatiser un achat est interdit par Vinted (risque de bannissement) —
+   quand une alerte tombe, c'est toi qui cliques, vérifies et achètes.
+
+Usage :
+  python3 bot.py                 # surveillance continue (Ctrl+C pour arrêter)
+  python3 bot.py --once          # un seul scan puis sortie (idéal pour cron)
+  python3 bot.py --prime         # mémorise les annonces actuelles SANS notifier
+  python3 bot.py --dry-run       # affiche seulement, n'envoie rien, ne sauvegarde rien
+  python3 bot.py --telegram-test # envoie un message de test Telegram
+
+Dépendance : requests  ->  python3 -m pip install -r requirements.txt
+"""
+
+import argparse
+import datetime as dt
+import html as html_mod
+import json
+import os
+import random
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+import unicodedata
+import urllib.parse
+
+try:
+    import requests
+except ImportError:
+    sys.exit("Il manque le module 'requests'. Lance : python3 -m pip install -r requirements.txt")
+
+# --------------------------------------------------------------------------- #
+#  Constantes
+# --------------------------------------------------------------------------- #
+
+DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+LANGS = {
+    "fr": "fr-FR,fr;q=0.9",
+    "be": "fr-BE,fr;q=0.9,nl;q=0.6",
+    "es": "es-ES,es;q=0.9",
+    "it": "it-IT,it;q=0.9",
+    "de": "de-DE,de;q=0.9",
+    "nl": "nl-NL,nl;q=0.9",
+    "pt": "pt-PT,pt;q=0.9",
+    "pl": "pl-PL,pl;q=0.9",
+    "lt": "lt-LT,lt;q=0.9",
+    "cz": "cs-CZ,cs;q=0.9",
+    "sk": "sk-SK,sk;q=0.9",
+    "hu": "hu-HU,hu;q=0.9",
+    "ro": "ro-RO,ro;q=0.9",
+    "at": "de-AT,de;q=0.9",
+    "co.uk": "en-GB,en;q=0.9",
+}
+
+MIN_INTERVAL = 60  # secondes — en dessous, on refuse (poli et sûr)
+
+CARD_ID_RE = re.compile(r'data-testid="product-item-id-(\d+)--image"')
+
+# couleurs console
+C = {
+    "reset": "\033[0m", "bold": "\033[1m", "dim": "\033[2m",
+    "green": "\033[92m", "yellow": "\033[93m", "red": "\033[91m",
+    "cyan": "\033[96m", "magenta": "\033[95m",
+}
+NO_COLOR = False
+
+
+def col(name, text):
+    if NO_COLOR or not sys.stdout.isatty():
+        return text
+    return C[name] + text + C["reset"]
+
+
+def log(msg):
+    print(f"{col('dim', dt.datetime.now().strftime('%H:%M:%S'))} {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------- #
+#  Petits utilitaires
+# --------------------------------------------------------------------------- #
+
+def norm(text):
+    """minuscule + sans accents, pour comparer des mots simplement."""
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.lower()
+
+
+def parse_price(text):
+    """'183,00 €' / '1 234,56 €' / '183.00 €' -> float. None si illisible."""
+    if not text:
+        return None
+    s = re.sub(r"[€\s\u00a0\u202f]", "", str(text))
+    m = re.search(r"\d[\d.,]*", s)
+    if not m:
+        return None
+    num = m.group(0).rstrip(".,")
+    if "," in num and "." in num:
+        num = num.replace(".", "").replace(",", ".")      # 1.234,56
+    elif "," in num:
+        num = num.replace(",", ".")                        # 183,00
+    elif "." in num:
+        head, _, tail = num.rpartition(".")                # 1.234 ou 183.00
+        if len(tail) == 3 and head.replace(".", "").isdigit():
+            num = num.replace(".", "")
+    try:
+        return float(num)
+    except ValueError:
+        return None
+
+
+def eur(x):
+    if x is None:
+        return "?"
+    return f"{x:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def today_iso():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------- #
+#  Chargement de config
+# --------------------------------------------------------------------------- #
+
+def load_config(path):
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if not cfg.get("searches"):
+        sys.exit("config.json : la liste 'searches' est vide — ajoute au moins une recherche.")
+    cfg.setdefault("domain", "www.vinted.fr")
+    cfg.setdefault("interval_seconds", 300)
+    cfg.setdefault("pages", 1)
+    cfg.setdefault("prime_on_first_run", True)
+    cfg.setdefault("purge_seen_days", 30)
+    cfg.setdefault("max_alerts_per_cycle", 30)
+    cfg.setdefault("pause_between_requests", [2, 5])
+    cfg.setdefault("telegram", {"enabled": False})
+    cfg.setdefault("ntfy", {"enabled": False})
+    cfg.setdefault("discord", {"enabled": False})
+    cfg.setdefault("macos_notify", False)
+    cfg.setdefault("linux_notify", False)
+    cfg.setdefault("webhook_url", "")
+    cfg.setdefault("log_file", "")
+
+    # surcharges par variables d'environnement — pratique pour GitHub Actions
+    # (les secrets ne sont alors pas écrits dans le fichier de config)
+    env_tg_token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    env_tg_chat = os.environ.get("TELEGRAM_CHAT_ID")
+    env_ntfy = os.environ.get("NTFY_TOPIC")
+    if env_tg_token and env_tg_chat:
+        cfg["telegram"].update(enabled=True, bot_token=env_tg_token, chat_id=env_tg_chat)
+    if env_ntfy:
+        cfg["ntfy"].update(enabled=True, topic=env_ntfy)
+
+    # nom / normalisation des recherches
+    for w in cfg["searches"]:
+        w.setdefault("name", w.get("query") or w.get("url") or "recherche")
+        w.setdefault("params", {})
+        w.setdefault("require_words", [])
+        w.setdefault("ban_words", [])
+        w.setdefault("price_max", None)          # filtre sur le prix affiché
+        w.setdefault("price_max_total", None)    # filtre sur le prix frais inclus
+        w.setdefault("deal_percent_below_median", 25)  # 0 = désactivé
+    return cfg
+
+
+def build_search_request(watch, default_domain):
+    """Accepte soit 'url' (copiée du navigateur), soit 'query' + 'params'."""
+    domain = default_domain
+    params = {}
+
+    if watch.get("url"):
+        u = urllib.parse.urlparse(watch["url"])
+        if u.netloc:
+            domain = u.netloc
+        qs = urllib.parse.parse_qs(u.query, keep_blank_values=False)
+        params = {k: v[0] for k, v in qs.items()}
+
+    query = watch.get("query") or params.pop("search_text", None)
+    if not query:
+        raise ValueError(f"recherche '{watch.get('name')}' : il faut 'query' ou 'url'")
+    params["search_text"] = query
+
+    # les paramètres du watch écrasent ceux de l'URL
+    params.update({k: v for k, v in watch.get("params", {}).items()})
+    params.setdefault("order", "newest_first")  # les plus récentes d'abord
+    params.setdefault("page", "1")
+    return domain, params
+
+
+def search_url(domain, params):
+    return f"https://{domain}/catalog?" + urllib.parse.urlencode(params)
+
+
+# --------------------------------------------------------------------------- #
+#  Récupération des pages Vinted (sans compte, avec politesse)
+# --------------------------------------------------------------------------- #
+
+class Fetcher:
+    def __init__(self, cfg):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": cfg.get("user_agent", DEFAULT_UA),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "fr-FR,fr;q=0.9",
+            "Upgrade-Insecure-Requests": "1",
+        })
+        self.warmed = set()
+        self.pause = cfg["pause_between_requests"]
+
+    def _sleep(self):
+        lo, hi = self.pause
+        time.sleep(random.uniform(lo, hi))
+
+    def warm_up(self, domain):
+        """Charge la page d'accueil pour obtenir les cookies anonymes (une fois par domaine)."""
+        if domain in self.warmed:
+            return
+        tld = domain.split(".")[-1] if not domain.endswith("co.uk") else "co.uk"
+        self.session.headers["Accept-Language"] = LANGS.get(tld, "en;q=0.9")
+        try:
+            self.session.get(f"https://{domain}/", timeout=25)
+        except requests.RequestException:
+            pass
+        self.warmed.add(domain)
+
+    def get_search_page(self, domain, params, retries=3):
+        self.warm_up(domain)
+        url = search_url(domain, params)
+        last_err = None
+        for attempt in range(1, retries + 1):
+            try:
+                r = self.session.get(url, timeout=30)
+                if r.status_code == 200:
+                    r.encoding = "utf-8"
+                    return r.text
+                if r.status_code == 429:
+                    wait = int(r.headers.get("Retry-After", 60))
+                    log(col("yellow", f"⏳ Vinted demande de ralentir (429) — pause {wait}s"))
+                    time.sleep(min(wait, 300))
+                    last_err = "HTTP 429 (rate limit)"
+                    continue
+                if r.status_code in (403, 401):
+                    last_err = f"HTTP {r.status_code} — accès refusé (anti-bot ?)"
+                else:
+                    last_err = f"HTTP {r.status_code}"
+            except requests.RequestException as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+            backoff = 5 * (2 ** (attempt - 1))
+            log(col("yellow", f"   essai {attempt}/{retries} échoué ({last_err}) — nouvelle tentative dans {backoff}s"))
+            time.sleep(backoff)
+        raise RuntimeError(last_err or "échec inconnu")
+
+
+# --------------------------------------------------------------------------- #
+#  Parsing de la page de recherche
+# --------------------------------------------------------------------------- #
+
+def parse_alt(alt):
+    """'AirPods Pro, marque: Apple, état: Très bon état, 90.00 €, 98.25 €'
+    -> ('AirPods Pro', 'Apple', 'Très bon état')"""
+    title_parts, brand, cond = [], None, None
+    for part in alt.split(", "):
+        low = norm(part)
+        if low.startswith("marque"):
+            brand = part.split(":", 1)[-1].strip()
+        elif low.startswith("etat"):
+            cond = part.split(":", 1)[-1].strip()
+        elif low.startswith("modele"):
+            continue  # champ technique, pas le titre
+        elif re.search(r"\d\s*€", part):
+            continue  # un prix
+        elif re.fullmatch(r"[\d\s.,]+€?", part):
+            continue  # un prix sans espace
+        else:
+            title_parts.append(part.strip())
+    return " ".join(title_parts).strip(" ,"), brand, cond
+
+
+def parse_search_html(text, domain):
+    """Retourne la liste des annonces d'une page de recherche."""
+    items, seen = [], set()
+    matches = list(CARD_ID_RE.finditer(text))
+
+    for idx, m in enumerate(matches):
+        item_id = m.group(1)
+        if item_id in seen:
+            continue
+        seen.add(item_id)
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        seg = text[m.start():end]
+
+        item = {
+            "id": item_id,
+            "title": None, "brand": None, "condition": None,
+            "price": None, "total": None,
+            "url": f"https://{domain}/items/{item_id}",
+            "image": None,
+            "domain": domain,
+        }
+
+        # lien exact
+        lm = re.search(r'href="(/items/%s[^"?]*)[^"]*"' % item_id, seg)
+        if lm:
+            item["url"] = f"https://{domain}{lm.group(1)}"
+
+        # image + texte alternatif (contient titre / marque / état / prix)
+        im = re.search(r'<img[^>]*data-testid="product-item-id-%s--image--img"[^>]*>' % item_id, seg)
+        if im:
+            src = re.search(r'src="([^"]+)"', im.group(0))
+            alt = re.search(r'alt="([^"]*)"', im.group(0))
+            if src:
+                item["image"] = html_mod.unescape(src.group(1))
+            if alt:
+                title, brand, cond = parse_alt(html_mod.unescape(alt.group(1)))
+                item["title"], item["brand"], item["condition"] = title, brand, cond
+
+        # prix affiché
+        pm = re.search(r'data-testid="product-item-id-%s--price-text"[^>]*>([^<]*)<' % item_id, seg)
+        if pm:
+            item["price"] = parse_price(pm.group(1))
+
+        # prix total frais inclus
+        tm = re.search(r'data-testid="product-item-id-%s--breakdown".{0,3000}?'
+                       r'data-testid="total-combined-price"[^>]*>([^<]*)<' % item_id, seg, re.S)
+        if tm:
+            item["total"] = parse_price(tm.group(1))
+        elif item["price"] is not None:
+            item["total"] = item["price"]
+
+        # état / marque (fallback testids dédiés)
+        cm = re.search(r'data-testid="product-item-id-%s--description-subtitle"[^>]*>([^<]*)<' % item_id, seg)
+        if cm and not item["condition"]:
+            item["condition"] = html_mod.unescape(cm.group(1)).strip()
+        bm = re.search(r'data-testid="product-item-id-%s--description-title"[^>]*>([^<]*)<' % item_id, seg)
+        if bm:
+            brand_val = html_mod.unescape(bm.group(1)).strip()
+            # la marque ne doit pas répéter le titre ("sans marque" ou identique au titre)
+            if (brand_val and norm(brand_val) != "sans marque"
+                    and norm(brand_val) not in norm(item["title"] or "")):
+                item["brand"] = brand_val
+
+        if not item["title"]:
+            item["title"] = item["brand"] or f"Annonce {item_id}"
+        items.append(item)
+
+    return items
+
+
+# --------------------------------------------------------------------------- #
+#  Filtres
+# --------------------------------------------------------------------------- #
+
+def word_hit(needle, haystack):
+    """'boite|box' -> vrai si une des alternatives apparaît (accents ignorés)."""
+    haystack = norm(haystack)
+    return any(norm(alt.strip()) in haystack for alt in needle.split("|") if alt.strip())
+
+
+def passes_filters(item, watch, median):
+    haystack = norm(f"{item.get('title') or ''} {item.get('brand') or ''} {item.get('condition') or ''}")
+
+    if watch["ban_words"] and any(word_hit(w, haystack) for w in watch["ban_words"]):
+        return False
+    if watch["require_words"] and not any(word_hit(w, haystack) for w in watch["require_words"]):
+        return False
+    if watch["price_max"] is not None and item["price"] is not None:
+        if item["price"] > float(watch["price_max"]):
+            return False
+    if watch["price_max_total"] is not None and item["total"] is not None:
+        if item["total"] > float(watch["price_max_total"]):
+            return False
+    return True
+
+
+def deal_info(item, median, threshold_pct):
+    """-> (is_deal, pourcentage sous le médian ou None)"""
+    if not threshold_pct or not median or item["price"] is None:
+        return False, None
+    diff = (median - item["price"]) / median * 100
+    if diff >= float(threshold_pct):
+        return True, round(diff)
+    return False, None
+
+
+# --------------------------------------------------------------------------- #
+#  Notifications
+# --------------------------------------------------------------------------- #
+
+def build_message(watch, item, median, pct_below, with_html=False):
+    """Message commun (texte ou HTML Telegram)."""
+    price = eur(item["price"])
+    total = eur(item["total"]) if item["total"] and item["total"] != item["price"] else None
+    bits = [item.get("condition"), item.get("brand")]
+    bits = [b for b in bits if b]
+    deal = f"🔥 {pct_below} % sous le prix médian ({eur(median)})" if pct_below else None
+
+    title = item.get("title") or "Annonce"
+    lines = []
+    if with_html:
+        lines.append(f"<b>{html_mod.escape(title)}</b>")
+        lines.append(f"💰 <b>{price}</b>" + (f" <i>({total} frais inclus)</i>" if total else ""))
+        if bits:
+            lines.append("📦 " + html_mod.escape(" · ".join(bits)))
+        if deal:
+            lines.append("📊 " + html_mod.escape(deal))
+        lines.append(f'🔗 <a href="{item["url"]}">Voir l\'annonce</a>')
+    else:
+        lines.append(title)
+        lines.append(f"   💰 {price}" + (f" ({total} frais inclus)" if total else ""))
+        if bits:
+            lines.append("   📦 " + " · ".join(bits))
+        if deal:
+            lines.append("   📊 " + deal)
+        lines.append(f"   🔗 {item['url']}")
+    return "\n".join(lines)
+
+
+class Notifier:
+    def __init__(self, cfg, dry_run=False):
+        self.cfg = cfg
+        self.dry_run = dry_run
+        self.session = requests.Session()
+        self.reported_errors = set()
+
+    # ----- console (toujours actif) -----
+    def console(self, watch, item, median, pct):
+        tag = col("magenta", "🔥 DEAL") if pct else col("green", "NOUVEAU")
+        price = col("bold", eur(item["price"]))
+        total = f" (total {eur(item['total'])})" if item.get("total") and item["total"] != item["price"] else ""
+        bits = " · ".join(b for b in [item.get("condition"), item.get("brand")] if b)
+        print(f"\n  {tag}  [{watch['name']}]  {item.get('title')}")
+        print(f"    💰 {price}{total}" + (f"   {col('yellow', f'−{pct}% vs médian {eur(median)}')}" if pct else ""))
+        if bits:
+            print(f"    📦 {bits}")
+        print(f"    🔗 {col('cyan', item['url'])}", flush=True)
+
+    def _err(self, key, msg):
+        if key not in self.reported_errors:
+            self.reported_errors.add(key)
+            log(col("red", f"⚠️  Notif {key} en échec : {msg}"))
+
+    # ----- Telegram -----
+    def telegram(self, watch, item, median, pct):
+        tg = self.cfg["telegram"]
+        if not tg.get("enabled") or self.dry_run:
+            return
+        token, chat_id = tg.get("bot_token", ""), tg.get("chat_id", "")
+        if not token or not chat_id:
+            self._err("telegram", "bot_token ou chat_id manquant dans config.json")
+            return
+        caption = build_message(watch, item, median, pct, with_html=True)
+        if len(caption) > 1020:
+            caption = caption[:1017] + "…"
+        try:
+            if tg.get("send_photos", True) and item.get("image"):
+                r = self.session.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data={"chat_id": chat_id, "photo": item["image"],
+                          "caption": caption, "parse_mode": "HTML"},
+                    timeout=20)
+                if r.status_code != 200:
+                    r = self.session.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        data={"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
+                              "disable_web_page_preview": "false"},
+                        timeout=20)
+            else:
+                r = self.session.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    data={"chat_id": chat_id, "text": caption, "parse_mode": "HTML",
+                          "disable_web_page_preview": "false"},
+                    timeout=20)
+            if r.status_code != 200:
+                self._err("telegram", f"HTTP {r.status_code} — {r.text[:150]}")
+        except requests.RequestException as exc:
+            self._err("telegram", str(exc))
+
+    def telegram_text(self, text):
+        tg = self.cfg["telegram"]
+        if not tg.get("enabled") or self.dry_run:
+            return False
+        r = self.session.post(
+            f"https://api.telegram.org/bot{tg.get('bot_token','')}/sendMessage",
+            data={"chat_id": tg.get("chat_id", ""), "text": text}, timeout=20)
+        return r.status_code == 200
+
+    # ----- ntfy -----
+    def ntfy(self, watch, item, median, pct):
+        n = self.cfg["ntfy"]
+        if not n.get("enabled") or self.dry_run:
+            return
+        topic = n.get("topic", "")
+        if not topic:
+            self._err("ntfy", "topic manquant dans config.json")
+            return
+        server = n.get("server", "https://ntfy.sh").rstrip("/")
+        title = ("🔥 " if pct else "") + f"{watch['name']} — {eur(item['price'])}"
+        body = build_message(watch, item, median, pct)
+        try:
+            r = self.session.post(
+                f"{server}/{topic}", data=body.encode("utf-8"),
+                headers={"Title": title.encode("utf-8"), "Click": item["url"],
+                         "Tags": "vinted,moneybag" if not pct else "vinted,fire,moneybag"},
+                timeout=15)
+            if r.status_code >= 300:
+                self._err("ntfy", f"HTTP {r.status_code} — {r.text[:150]}")
+        except requests.RequestException as exc:
+            self._err("ntfy", str(exc))
+
+    # ----- Discord -----
+    def discord(self, watch, item, median, pct):
+        d = self.cfg["discord"]
+        if not d.get("enabled") or self.dry_run:
+            return
+        url = d.get("webhook_url", "")
+        if not url.startswith("http"):
+            self._err("discord", "webhook_url manquant")
+            return
+        desc = [f"💰 **{eur(item['price'])}**" + (f" ({eur(item['total'])} frais inclus)" if item.get("total") and item["total"] != item["price"] else "")]
+        bits = " · ".join(b for b in [item.get("condition"), item.get("brand")] if b)
+        if bits:
+            desc.append(f"📦 {bits}")
+        if pct:
+            desc.append(f"🔥 **−{pct} %** vs prix médian ({eur(median)})")
+        payload = {"embeds": [{
+            "title": item.get("title") or "Annonce",
+            "url": item["url"],
+            "description": "\n".join(desc),
+            "color": 0xFF9800 if pct else 0x2ECC71,
+            **({"image": {"url": item["image"]}} if item.get("image") else {}),
+        }]}
+        try:
+            r = self.session.post(url, json=payload, timeout=15)
+            if r.status_code >= 300:
+                self._err("discord", f"HTTP {r.status_code}")
+        except requests.RequestException as exc:
+            self._err("discord", str(exc))
+
+    # ----- webhook générique -----
+    def webhook(self, watch, item, median, pct):
+        url = self.cfg.get("webhook_url", "")
+        if not url or self.dry_run:
+            return
+        payload = {"watch": watch["name"], "item": item, "median": median,
+                   "percent_below_median": pct, "sent_at": today_iso()}
+        try:
+            r = self.session.post(url, json=payload, timeout=15)
+            if r.status_code >= 300:
+                self._err("webhook", f"HTTP {r.status_code}")
+        except requests.RequestException as exc:
+            self._err("webhook", str(exc))
+
+    # ----- notifications système -----
+    def system(self, watch, item, median, pct):
+        if self.dry_run:
+            return
+        text = f"{item.get('title')} — {eur(item['price'])}"
+        if self.cfg.get("macos_notify") and shutil.which("osascript"):
+            try:
+                subprocess.run(
+                    ["osascript", "-e",
+                     f'display notification {json.dumps(text)} with title "Vinted — {watch["name"]}" sound name "Ping"'],
+                    timeout=10)
+            except (subprocess.SubprocessError, OSError):
+                pass
+        if self.cfg.get("linux_notify") and shutil.which("notify-send"):
+            try:
+                subprocess.run(["notify-send", f"Vinted — {watch['name']}", text], timeout=10)
+            except (subprocess.SubprocessError, OSError):
+                pass
+
+    def send(self, watch, item, median, pct):
+        self.console(watch, item, median, pct)
+        self.telegram(watch, item, median, pct)
+        self.ntfy(watch, item, median, pct)
+        self.discord(watch, item, median, pct)
+        self.webhook(watch, item, median, pct)
+        self.system(watch, item, median, pct)
+
+
+# --------------------------------------------------------------------------- #
+#  État (annonces déjà vues)
+# --------------------------------------------------------------------------- #
+
+def state_path_for(cfg_path, cfg):
+    if cfg.get("state_file"):
+        return cfg["state_file"]
+    return os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "seen.json")
+
+
+def load_state(path):
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                state = json.load(f)
+            state.setdefault("seen", {})
+            return state
+        except (json.JSONDecodeError, OSError):
+            log(col("yellow", "seen.json illisible — je repars de zéro."))
+    return {"seen": {}}
+
+
+def save_state(path, state):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
+
+
+def purge_state(state, days):
+    cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat()
+    before = len(state["seen"])
+    state["seen"] = {k: v for k, v in state["seen"].items() if v >= cutoff}
+    removed = before - len(state["seen"])
+    if removed:
+        log(f"🧹 {removed} anciennes annonces retirées de la mémoire (plus de {days} jours).")
+
+
+# --------------------------------------------------------------------------- #
+#  Un cycle de surveillance
+# --------------------------------------------------------------------------- #
+
+def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_file=None):
+    total_new = 0
+
+    for watch in cfg["searches"]:
+        try:
+            domain, params = build_search_request(watch, cfg["domain"])
+        except ValueError as exc:
+            log(col("red", f"❌ {exc}"))
+            continue
+
+        log(col("bold", f"🔍 [{watch['name']}] {domain} — « {params['search_text']} »"))
+
+        items = []
+        for page in range(1, int(cfg["pages"]) + 1):
+            p = dict(params, page=str(page))
+            try:
+                page_html = notifier_fetcher.get_search_page(domain, p)
+            except RuntimeError as exc:
+                log(col("red", f"   ❌ échec de chargement : {exc}"))
+                break
+            page_items = parse_search_html(page_html, domain)
+            if not page_items and page == 1:
+                lower = page_html.lower()
+                if "datadome" in lower or "captcha" in lower or "verify you are human" in lower:
+                    log(col("yellow", "   ⚠️  Vinted a affiché une page anti-bot. J'augmente la pause et je réessaierai plus tard."))
+                else:
+                    log(col("yellow", "   ⚠️  0 annonce lue — Vinted a peut-être changé sa page. Vérifie avec --dry-run et signale-le."))
+            items.extend(page_items)
+            if page < int(cfg["pages"]):
+                notifier_fetcher._sleep()
+
+        # dédoublonne (une même annonce peut apparaître sur 2 pages)
+        uniq = {}
+        for it in items:
+            uniq.setdefault(it["id"], it)
+        items = list(uniq.values())
+
+        # prix médian calculé uniquement sur les annonces qui passent tes filtres
+        # (sinon les coques et accesoires à 5 € cassent la référence)
+        relevant = [i for i in items if passes_filters(i, watch, None)]
+        prices = [i["price"] for i in relevant if i["price"]]
+        median = round(statistics.median(prices), 2) if len(prices) >= 5 else None
+
+        new_items = [i for i in items if i["id"] not in state["seen"]]
+        log(f"   {len(items)} annonce(s) lues · {len(new_items)} nouvelle(s)"
+            + (f" · prix médian {eur(median)}" if median else ""))
+
+        # premier lancement : on mémorise TOUTES les recherches sans notifier (anti-déluge)
+        first_run = prime or (cfg["prime_on_first_run"] and not state.get("primed"))
+        if first_run:
+            for it in new_items:
+                state["seen"][it["id"]] = today_iso()
+            if new_items:
+                msg = (f"🟢 Démarrage : je mémorise {len(new_items)} annonce(s) déjà en ligne. "
+                       f"Tu ne recevras que les nouvelles à partir de maintenant.")
+                log(col("cyan", "   " + msg))
+                if not dry_run:
+                    notifier.telegram_text("Vinted watcher — " + msg)
+            continue
+
+        sent = 0
+        for it in new_items:
+            state["seen"][it["id"]] = today_iso()
+            if not passes_filters(it, watch, median):
+                continue
+            is_deal, pct = deal_info(it, median, watch["deal_percent_below_median"])
+            if sent >= int(cfg["max_alerts_per_cycle"]):
+                continue
+            if not dry_run:
+                notifier.send(watch, it, median, pct)
+            else:
+                notifier.console(watch, it, median, pct)
+            sent += 1
+            total_new += 1
+        if sent:
+            log(f"   ✅ {sent} alerte(s) envoyée(s)")
+        elif new_items and not first_run:
+            log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
+
+    # à la fin du premier cycle complet, toutes les recherches sont amorcées
+    if prime or not state.get("primed"):
+        state["primed"] = True
+    state["last_run"] = today_iso()
+    if not dry_run:
+        purge_state(state, cfg["purge_seen_days"])
+        save_state(cfg_path, state)
+    return total_new
+
+
+notifier_fetcher = None  # initialisé dans main()
+
+
+# --------------------------------------------------------------------------- #
+#  Boucle principale / CLI
+# --------------------------------------------------------------------------- #
+
+def print_banner(cfg):
+    print(col("bold", "\n╭─────────────────────────────────────────────╮"))
+    print(col("bold", "│   👗  Vinted watcher — alertes bonnes affaires │"))
+    print(col("bold", "╰─────────────────────────────────────────────╯"))
+    log(f"{len(cfg['searches'])} recherche(s) · scan toutes les {cfg['interval_seconds']}s · "
+        f"{cfg['pages']} page(s) par recherche")
+    tg = cfg["telegram"]
+    log("Notifications : console"
+        + (" + Telegram" if tg.get("enabled") else "")
+        + (" + ntfy" if cfg["ntfy"].get("enabled") else "")
+        + (" + Discord" if cfg["discord"].get("enabled") else "")
+        + (" + macOS" if cfg.get("macos_notify") else "")
+        + (" + webhook" if cfg.get("webhook_url") else ""))
+
+
+def main():
+    global NO_COLOR, notifier_fetcher
+    parser = argparse.ArgumentParser(description="Veille bonnes affaires Vinted (lecture seule, sans compte).")
+    parser.add_argument("--config", default="config.json", help="chemin du fichier de config (défaut : config.json)")
+    parser.add_argument("--once", action="store_true", help="un seul scan puis sortie (cron / test)")
+    parser.add_argument("--prime", action="store_true", help="mémorise les annonces actuelles SANS notifier")
+    parser.add_argument("--dry-run", action="store_true", help="affiche seulement, n'envoie rien, ne sauvegarde rien")
+    parser.add_argument("--telegram-test", action="store_true", help="envoie un message de test sur Telegram")
+    parser.add_argument("--no-color", action="store_true", help="désactive les couleurs")
+    parser.add_argument("--clear-seen", action="store_true", help="efface la mémoire des annonces déjà vues")
+    args = parser.parse_args()
+
+    NO_COLOR = args.no_color
+    cfg_path = os.path.abspath(args.config)
+    if not os.path.exists(cfg_path):
+        sys.exit(f"Config introuvable : {cfg_path}\nCopie config.json à côté du script, ou utilise --config chemin/vers/config.json")
+    cfg = load_config(cfg_path)
+
+    if cfg["interval_seconds"] < MIN_INTERVAL:
+        log(col("yellow", f"⚠️  interval_seconds={cfg['interval_seconds']} trop agressif — je passe à {MIN_INTERVAL}s minimum."))
+        cfg["interval_seconds"] = MIN_INTERVAL
+
+    state_file = state_path_for(cfg_path, cfg)
+    state = load_state(state_file)
+
+    if args.clear_seen:
+        state["seen"].clear()
+        state["primed"] = False
+        save_state(state_file, state)
+        log("🧹 Mémoire vidée (les annonces en ligne seront re-mémorisées au prochain scan, comme au 1er lancement).")
+        return
+
+    notifier = Notifier(cfg, dry_run=args.dry_run)
+
+    if args.telegram_test:
+        if not cfg["telegram"].get("enabled"):
+            sys.exit("Telegram n'est pas activé dans config.json (telegram.enabled = true).")
+        ok = notifier.telegram_text("✅ Test vinted-watcher : tout fonctionne !")
+        print("Message de test envoyé ✅" if ok else "Échec ❌ — vérifie bot_token et chat_id.")
+        return
+
+    print_banner(cfg)
+    notifier_fetcher = Fetcher(cfg)
+
+    if args.prime or args.once or args.dry_run:
+        run_cycle(cfg, state, notifier, state_file, prime=args.prime, dry_run=args.dry_run)
+        return
+
+    # boucle continue
+    try:
+        while True:
+            run_cycle(cfg, state, notifier, state_file)
+            interval = int(cfg["interval_seconds"] * random.uniform(0.9, 1.15))
+            log(col("dim", f"😴 prochain scan dans ~{interval}s — Ctrl+C pour arrêter\n"))
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print()
+        log("👋 Arrêt à la demande. À bientôt !")
+
+
+if __name__ == "__main__":
+    main()
