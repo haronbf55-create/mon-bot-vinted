@@ -1,0 +1,49 @@
+name: vinted-watch
+
+# GitHub exécute le bot dans le cloud, même iPhone verrouillé.
+# Le cron minimum est de 5 minutes ; GitHub peut parfois retarder de 5-15 min.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # toutes les 10 minutes
+  workflow_dispatch:           # bouton "Run workflow" pour lancer à la main
+
+permissions:
+  contents: write              # pour sauvegarder seen.json dans le repo
+
+concurrency:
+  group: vinted-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer les dépendances
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Scanner Vinted
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python3 bot.py --config config.iphone.json --once
+
+      - name: Sauvegarder la mémoire des annonces déjà vues
+        run: |
+          git config user.name "vinted-bot"
+          git config user.email "vinted-bot@users.noreply.github.com"
+          git add seen.json
+          if ! git diff --cached --quiet; then
+            git commit -m "maj seen.json"
+            git push
+          fi
