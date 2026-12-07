@@ -693,11 +693,15 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
         log(f"   {len(items)} annonce(s) lues · {len(new_items)} nouvelle(s)"
             + (f" · prix médian {eur(median)}" if median else ""))
 
-        # premier lancement : on mémorise TOUTES les recherches sans notifier (anti-déluge)
-        first_run = prime or (cfg["prime_on_first_run"] and not state.get("primed"))
+        # amorçage PAR RECHERCHE : la première fois qu'une recherche apparaît
+        # (ou après --prime), on mémorise ses annonces existantes SANS notifier.
+        primed_searches = state.setdefault("primed_searches", [])
+        first_run = prime or (cfg["prime_on_first_run"] and watch["name"] not in primed_searches)
         if first_run:
             for it in new_items:
                 state["seen"][it["id"]] = today_iso()
+            if watch["name"] not in primed_searches:
+                primed_searches.append(watch["name"])
             if new_items:
                 msg = (f"🟢 Démarrage : je mémorise {len(new_items)} annonce(s) déjà en ligne. "
                        f"Tu ne recevras que les nouvelles à partir de maintenant.")
@@ -725,9 +729,6 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
         elif new_items and not first_run:
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
-    # à la fin du premier cycle complet, toutes les recherches sont amorcées
-    if prime or not state.get("primed"):
-        state["primed"] = True
     state["last_run"] = today_iso()
     if not dry_run:
         purge_state(state, cfg["purge_seen_days"])
@@ -784,7 +785,7 @@ def main():
 
     if args.clear_seen:
         state["seen"].clear()
-        state["primed"] = False
+        state["primed_searches"] = []
         save_state(state_file, state)
         log("🧹 Mémoire vidée (les annonces en ligne seront re-mémorisées au prochain scan, comme au 1er lancement).")
         return
