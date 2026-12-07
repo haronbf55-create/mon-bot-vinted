@@ -5,7 +5,7 @@
   "pages": 1,
   "prime_on_first_run": true,
   "purge_seen_days": 30,
-  "max_alerts_per_cycle": 30,
+  "max_alerts_per_cycle": 10,
   "pause_between_requests": [2, 5],
 
   "telegram": {
@@ -33,34 +33,84 @@
 
   "searches": [
     {
-      "name": "PS5",
-      "query": "ps5 slim",
-      "params": {
-        "price_to": 280
-      },
-      "ban_words": ["manette", "jeu", "game", "controller", "defekt", "casse|hs", "reparation", "coque", "support", "facade"],
-      "price_max_total": 300,
+      "name": "Stone Island",
+      "query": "stone island",
+      "params": { "price_to": 140 },
+      "ban_words": ["patch", "badge", "casquette", "bonnet", "chaussette", "enfant|kids", "replique|fake|dupe|copie|clone|contrefacon|counterfeit", "custom", "defaut|hs|casse|troue|tache|dechire", "reparation"],
+      "price_max_total": 155,
+      "deal_percent_below_median": 20
+    },
+    {
+      "name": "Ralph Lauren",
+      "query": "ralph lauren",
+      "params": { "price_to": 35 },
+      "ban_words": ["casquette", "chaussette", "cravate", "ceinture", "enfant|kids|bebe|garcon|fille", "maillot de bain", "replique|fake|dupe|copie|clone|contrefacon"],
+      "price_max_total": 45,
+      "deal_percent_below_median": 20
+    },
+    {
+      "name": "Nike Tech Fleece",
+      "query": "nike tech",
+      "params": { "price_to": 70 },
+      "ban_words": ["enfant|kids|bebe", "replique|fake|dupe|copie|clone|contrefacon", "defaut|hs|casse|troue|tache"],
+      "price_max_total": 80,
       "deal_percent_below_median": 25
     },
     {
-      "name": "AirPods Pro",
-      "query": "airpods pro",
-      "params": {
-        "price_to": 120
-      },
-      "ban_words": ["coque", "etui", "case|hulle", "hülle", "boite vide", "notice", "droit seul", "gauche seul", "hs|casse", "reparation", "contrefacon|fake|replique|copie|clone", "guess"],
-      "deal_percent_below_median": 30
+      "name": "Jordan 1",
+      "query": "jordan 1",
+      "params": { "price_to": 90 },
+      "ban_words": ["enfant|kids|bebe", "mini|keychain|porte cle|porte-cles", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|tache", "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|maillot|sac|casquette"],
+      "price_max_total": 105,
+      "deal_percent_below_median": 25
     },
     {
-      "name": "Lego",
-      "query": "lego",
-      "params": {
-        "price_from": 10,
-        "price_to": 80
-      },
-      "require_words": ["lego"],
-      "ban_words": ["figurine seule", "notice seule", "vide|empty", "replique|fake"],
-      "deal_percent_below_median": 30
+      "name": "Adidas Samba / Gazelle",
+      "query": "adidas samba",
+      "params": { "price_to": 70 },
+      "ban_words": ["enfant|kids|bebe", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|tache", "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|maillot|sac|casquette|chaussette"],
+      "price_max_total": 82,
+      "deal_percent_below_median": 25
+    },
+    {
+      "name": "New Balance",
+      "query": "new balance",
+      "params": { "price_to": 75 },
+      "ban_words": ["enfant|kids|bebe", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|tache", "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|casquette|chaussette|sac"],
+      "price_max_total": 88,
+      "deal_percent_below_median": 25
+    },
+    {
+      "name": "Arc'teryx",
+      "query": "arcteryx",
+      "params": { "price_to": 160 },
+      "ban_words": ["casquette|bonnet|chaussette|patch|ecusson|sac", "enfant|kids", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|dechire"],
+      "price_max_total": 180,
+      "deal_percent_below_median": 20
+    },
+    {
+      "name": "Carhartt",
+      "query": "carhartt",
+      "params": { "price_to": 65 },
+      "ban_words": ["casquette|bonnet|chaussette|enfant|kids", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|tache|dechire"],
+      "price_max_total": 78,
+      "deal_percent_below_median": 25
+    },
+    {
+      "name": "UGG",
+      "query": "ugg",
+      "params": { "price_to": 55 },
+      "ban_words": ["enfant|kids|bebe", "porte cle|porte-cles|mini keychain", "contrefacon|fake|replique|dupe|clone", "defaut|hs|casse|troue|tache"],
+      "price_max_total": 65,
+      "deal_percent_below_median": 25
+    },
+    {
+      "name": "Maillot de foot",
+      "query": "maillot foot",
+      "params": { "price_to": 30 },
+      "ban_words": ["enfant|kids|bebe", "replique|fake|dupe|yupoo|dhgate|aliexpress|shein|temu", "defaut|hs|casse|troue|tache"],
+      "price_max_total": 40,
+      "deal_percent_below_median": 20
     }
   ]
 }
