@@ -297,6 +297,8 @@ class Fetcher:
         })
         self.warmed = set()
         self.pause = cfg["pause_between_requests"]
+        self.deadline = None            # timestamp max d'un cycle (budget temps)
+        self.rate_limited_streak = 0    # 429 consécutifs de Vinted
 
     def _sleep(self):
         lo, hi = self.pause
@@ -322,12 +324,20 @@ class Fetcher:
             try:
                 r = self.session.get(url, timeout=30)
                 if r.status_code == 200:
+                    self.rate_limited_streak = 0
                     r.encoding = "utf-8"
                     return r.text
                 if r.status_code == 429:
-                    wait = int(r.headers.get("Retry-After", 60))
+                    self.rate_limited_streak += 1
+                    try:
+                        wait = int(r.headers.get("Retry-After", 30))
+                    except (TypeError, ValueError):
+                        wait = 30
+                    wait = max(5, min(wait, 30))   # jamais plus de 30 s d'attente
+                    if self.deadline and (self.deadline - time.time()) < (wait + 5):
+                        raise RuntimeError("Vinted demande de ralentir (429) — budget temps épuisé, on réessaiera au prochain scan")
                     log(col("yellow", f"⏳ Vinted demande de ralentir (429) — pause {wait}s"))
-                    time.sleep(min(wait, 300))
+                    time.sleep(wait)
                     last_err = "HTTP 429 (rate limit)"
                     continue
                 if r.status_code in (403, 401):
@@ -778,7 +788,25 @@ def purge_state(state, days):
 def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_file=None):
     total_new = 0
 
-    for watch in cfg["searches"]:
+    # budget temps : le cycle rend la main et SAUVEGARDE l'état avant la fin du job
+    max_run = int(cfg.get("max_run_seconds", 0) or 0)
+    deadline = time.time() + max_run if max_run else None
+    notifier_fetcher.deadline = deadline
+    notifier_fetcher.rate_limited_streak = 0
+    if max_run:
+        log(col("dim", f"⏱️ budget temps de ce scan : {max_run}s maximum"))
+
+    # rotation : chaque scan reprend là où le précédent s'est arrêté
+    # (si un scan est écourté, ce ne sont pas toujours les mêmes niches qui trinquent)
+    searches = list(cfg["searches"])
+    cursor = int(state.get("scan_cursor", 0)) % max(1, len(searches))
+    ordered = searches[cursor:] + searches[:cursor]
+    failed_niches = 0
+    for idx, watch in enumerate(ordered):
+        if deadline and time.time() >= deadline:
+            log(col("yellow", f"⏱️ Budget temps atteint — « {watch['name']} » et les suivantes seront scannées au prochain passage."))
+            break
+        state["scan_cursor"] = (cursor + idx + 1) % max(1, len(searches))
         try:
             domain, params = build_search_request(watch, cfg["domain"])
         except ValueError as exc:
@@ -787,6 +815,13 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
 
         log(col("bold", f"🔍 [{watch['name']}] {domain} — « {params['search_text']} »"))
 
+        if failed_niches >= 3:
+            log(col("yellow", "⛔ 3 recherches d'affilée en échec (anti-bot/réseau) — j'arrête ce scan, reprise au prochain passage."))
+            state["last_run"] = today_iso()
+            if not dry_run:
+                save_state(cfg_path, state)
+            return total_new
+
         items = []
         for page in range(1, int(cfg["pages"]) + 1):
             p = dict(params, page=str(page))
@@ -794,7 +829,10 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                 page_html = notifier_fetcher.get_search_page(domain, p)
             except RuntimeError as exc:
                 log(col("red", f"   ❌ échec de chargement : {exc}"))
+                failed_niches += 1
                 break
+            else:
+                failed_niches = 0
             page_items = parse_search_html(page_html, domain)
             if not page_items and page == 1:
                 lower = page_html.lower()
@@ -805,6 +843,15 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             items.extend(page_items)
             if page < int(cfg["pages"]):
                 notifier_fetcher._sleep()
+
+        # Vinted limite les requêtes (429 à répétition) : on arrête proprement
+        # ce scan, on sauvegarde, le prochain passage reprendra au début.
+        if notifier_fetcher.rate_limited_streak >= 3:
+            log(col("yellow", "⏳ Vinted limite les requêtes (429 à répétition) — j'arrête ce scan ici, reprise au prochain passage."))
+            state["last_run"] = today_iso()
+            if not dry_run:
+                save_state(cfg_path, state)
+            return total_new
 
         # annonces vues lors d'un scan précédent mais absentes de celui-ci :
         # candidates potentielles à la vente rapide (vérification de statut ensuite)
@@ -911,22 +958,54 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                 break
         candidates = interleaved
 
-        # 3) envoi avec plafonds (par cycle, par heure) et silence nocturne
+        # 3) envoi avec plafonds + file d'attente des candidates bloquées
+        queue = state.setdefault("alert_queue", {})
+        qfresh = int(cfg.get("queue_fresh_minutes", cfg.get("alert_dedupe_minutes", 20)))
+        cutoff_fresh = (dt.datetime.now() - dt.timedelta(minutes=qfresh)).isoformat()
+        queue = {k: v for k, v in queue.items() if v.get("queued_at", "") >= cutoff_fresh}
+        # plafond de la file : on garde les plus récentes (max 150) pour limiter la taille du fichier
+        if len(queue) > 150:
+            keep = sorted(queue.items(), key=lambda kv: kv[1].get("queued_at", ""), reverse=True)[:150]
+            queue = dict(keep)
+
+        # reconstruire la liste finale : file d'attente de CETTE niche d'abord (FIFO), puis candidates
+        planned = []
+        for qid, qinfo in sorted(queue.items(), key=lambda kv: kv[1].get("queued_at", "")):
+            if qinfo.get("watch") != watch["name"]:
+                continue  # cette annonce appartient à une autre niche
+            if qinfo.get("sig") in sigs:
+                queue.pop(qid, None)
+                continue
+            planned.append((qid, qinfo.get("item"), qinfo.get("pct"), qinfo.get("sig"), True))
+        cand_ids = {c[1]["id"] for c in candidates}
+        for score, it, pct, sig in candidates:
+            if it["id"] in queue:
+                continue
+            planned.append((it["id"], it, pct, sig, False))
+
         sent = 0
         skipped_quota = skipped_quiet = 0
-        for score, it, pct, sig in candidates:
+        for item_id, it, pct, sig, from_queue in planned:
             if sent >= int(cfg["max_alerts_per_cycle"]):
+                if not from_queue:
+                    queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quota += 1
                 continue
             cap_h = int(cfg.get("max_alerts_per_hour", 0))
             if cap_h and alerts_last_hour(state) + sent >= cap_h:
+                if not from_queue:
+                    queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quota += 1
                 continue
             cap_w = int(cfg.get("max_alerts_per_search_per_hour", 0))
             if cap_w and alerts_last_hour_for(state, watch["name"]) >= cap_w:
+                if not from_queue:
+                    queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quota += 1
                 continue
             if in_quiet_hours(cfg):
+                if not from_queue:
+                    queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quiet += 1
                 continue
             if not dry_run:
@@ -934,16 +1013,18 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                 record_alert(state, sig, watch["name"])
             else:
                 notifier.console(watch, it, median, pct)
+            queue.pop(item_id, None)
             sent += 1
             total_new += 1
 
+        state["alert_queue"] = queue
         if sent:
             log(f"   ✅ {sent} alerte(s) envoyée(s)")
         if skipped_quota:
-            log(col("dim", f"   ({skipped_quota} candidate(s) écartée(s) — plafond d'alertes atteint)"))
+            log(col("dim", f"   ({skipped_quota} candidate(s) en file d'attente — quota plein, elles partiront au prochain scan si encore fraîches)"))
         if skipped_quiet:
             log(col("dim", f"   ({skipped_quiet} candidate(s) en attente — heures calmes)"))
-        if candidate := (not sent and not skipped_quota and not skipped_quiet and new_items and not first_run):
+        if not sent and not skipped_quota and not skipped_quiet and new_items and not first_run:
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
     # ---- balayage des ventes rapides ----
