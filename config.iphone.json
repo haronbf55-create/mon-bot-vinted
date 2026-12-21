@@ -1,6 +1,6 @@
 {
   "domain": "www.vinted.fr",
-  "interval_seconds": 300,
+  "interval_seconds": 120,
   "pages": 1,
   "prime_on_first_run": true,
   "purge_seen_days": 3,
@@ -43,7 +43,7 @@
       "name": "Stone Island",
       "query": "stone island",
       "params": {
-        "price_to": 60
+        "price_to": 30
       },
       "ban_words": [
         "patch",
@@ -58,9 +58,10 @@
         "reparation",
         "junior"
       ],
-      "price_max_total": 70,
+      "price_max_total": 29.99,
       "deal_percent_below_median": 45,
-      "require_deal": false
+      "require_deal": false,
+      "price_max": 29.99
     },
     {
       "name": "Ralph Lauren",
@@ -83,70 +84,6 @@
       "require_deal": false
     },
     {
-      "name": "Nike Tech Fleece",
-      "query": "nike tech",
-      "params": {
-        "price_to": 45
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "replique|fake|dupe|copie|clone|contrefacon",
-        "defaut|hs|casse|troue|tache"
-      ],
-      "price_max_total": 55,
-      "deal_percent_below_median": 45,
-      "require_deal": false
-    },
-    {
-      "name": "Jordan 1",
-      "query": "jordan 1",
-      "params": {
-        "price_to": 60
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "mini|keychain|porte cle|porte-cles",
-        "contrefacon|fake|replique|dupe|clone",
-        "defaut|hs|casse|troue|tache",
-        "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|maillot|sac|casquette"
-      ],
-      "price_max_total": 72,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
-      "name": "Adidas Samba / Gazelle",
-      "query": "adidas samba",
-      "params": {
-        "price_to": 55
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "contrefacon|fake|replique|dupe|clone",
-        "defaut|hs|casse|troue|tache",
-        "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|maillot|sac|casquette|chaussette"
-      ],
-      "price_max_total": 65,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
-      "name": "New Balance",
-      "query": "new balance",
-      "params": {
-        "price_to": 50
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "contrefacon|fake|replique|dupe|clone",
-        "defaut|hs|casse|troue|tache",
-        "tshirt|t-shirt|short|pantalon|sweat|hoodie|veste|casquette|chaussette|sac"
-      ],
-      "price_max_total": 60,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
       "name": "Arc'teryx",
       "query": "arcteryx",
       "params": {
@@ -159,36 +96,6 @@
         "defaut|hs|casse|troue|dechire"
       ],
       "price_max_total": 115,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
-      "name": "Carhartt",
-      "query": "carhartt",
-      "params": {
-        "price_to": 35
-      },
-      "ban_words": [
-        "casquette|bonnet|chaussette|enfant|kids",
-        "contrefacon|fake|replique|dupe|clone",
-        "defaut|hs|casse|troue|tache|dechire"
-      ],
-      "price_max_total": 45,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
-      "name": "Maillot de foot",
-      "query": "maillot foot",
-      "params": {
-        "price_to": 12
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "replique|fake|dupe|yupoo|dhgate|aliexpress|shein|temu",
-        "defaut|hs|casse|troue|tache"
-      ],
-      "price_max_total": 18,
       "deal_percent_below_median": 40,
       "require_deal": false
     },
@@ -206,37 +113,6 @@
       ],
       "price_max_total": 24,
       "deal_percent_below_median": 45,
-      "require_deal": false
-    },
-    {
-      "name": "Pull&Bear pièces fortes",
-      "query": "pull bear",
-      "params": {
-        "price_to": 7
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache|dechire",
-        "replique|fake"
-      ],
-      "price_max_total": 11,
-      "deal_percent_below_median": 45,
-      "require_deal": false
-    },
-    {
-      "name": "Lots Pull&Bear",
-      "query": "pull bear lot",
-      "params": {
-        "price_from": 4,
-        "price_to": 15
-      },
-      "ban_words": [
-        "enfant|kids|bebe|garcon|fille",
-        "defaut|hs|casse|troue|tache",
-        "vide|empty"
-      ],
-      "price_max_total": 21,
-      "deal_percent_below_median": 40,
       "require_deal": false
     },
     {
@@ -286,42 +162,10 @@
       "price_max_total": 55,
       "deal_percent_below_median": 40,
       "require_deal": false
-    },
-    {
-      "name": "Under Armour",
-      "query": "under armour",
-      "params": {
-        "price_to": 12
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "chaussette|casquette|bonnet|gourde|ballon",
-        "replique|fake|contrefacon",
-        "defaut|hs|casse|troue|tache"
-      ],
-      "price_max_total": 18,
-      "deal_percent_below_median": 40,
-      "require_deal": false
-    },
-    {
-      "name": "Lots Under Armour",
-      "query": "under armour lot",
-      "params": {
-        "price_from": 5,
-        "price_to": 25
-      },
-      "ban_words": [
-        "enfant|kids|bebe",
-        "defaut|hs|casse|troue|tache",
-        "vide|empty"
-      ],
-      "price_max_total": 32,
-      "deal_percent_below_median": 35,
-      "require_deal": false
     }
   ],
   "max_alerts_per_search_per_hour": 10,
   "queue_fresh_minutes": 20,
-  "max_run_seconds": 180,
+  "max_run_seconds": 90,
   "alert_dedupe_minutes": 20
 }
