@@ -76,6 +76,8 @@ LANGS = {
 }
 
 MIN_INTERVAL = 60  # secondes — en dessous, on refuse (poli et sûr)
+QUEUE_MAX_AGE_MINUTES = 5  # une alerte de file doit rester utile et fraîche
+MAX_QUEUE_CHECKS_PER_CYCLE = 20  # limite les requêtes de vérification d'une file
 
 CARD_ID_RE = re.compile(r'data-testid="product-item-id-(\d+)--image"')
 
@@ -301,9 +303,22 @@ class Fetcher:
         self.deadline = None            # timestamp max d'un cycle (budget temps)
         self.rate_limited_streak = 0    # 429 consécutifs de Vinted
 
+    def _timeout(self, default):
+        """Timeout compatible avec le budget temps du cycle."""
+        if not self.deadline:
+            return default
+        remaining = self.deadline - time.time()
+        if remaining <= 1:
+            return None
+        return max(1, min(default, remaining - 1))
+
     def _sleep(self):
         lo, hi = self.pause
-        time.sleep(random.uniform(lo, hi))
+        delay = random.uniform(lo, hi)
+        if self.deadline:
+            delay = min(delay, max(0, self.deadline - time.time() - 1))
+        if delay > 0:
+            time.sleep(delay)
 
     def warm_up(self, domain):
         """Charge la page d'accueil pour obtenir les cookies anonymes (une fois par domaine)."""
@@ -311,19 +326,27 @@ class Fetcher:
             return
         tld = domain.split(".")[-1] if not domain.endswith("co.uk") else "co.uk"
         self.session.headers["Accept-Language"] = LANGS.get(tld, "en;q=0.9")
+        timeout = self._timeout(25)
+        if timeout is None:
+            return
         try:
-            self.session.get(f"https://{domain}/", timeout=25)
+            self.session.get(f"https://{domain}/", timeout=timeout)
         except requests.RequestException:
             pass
         self.warmed.add(domain)
 
     def get_search_page(self, domain, params, retries=3):
         self.warm_up(domain)
+        if self.deadline and time.time() >= self.deadline:
+            raise RuntimeError("budget temps atteint — scan repris au prochain passage")
         url = search_url(domain, params)
         last_err = None
         for attempt in range(1, retries + 1):
+            timeout = self._timeout(30)
+            if timeout is None:
+                raise RuntimeError("budget temps atteint — scan repris au prochain passage")
             try:
-                r = self.session.get(url, timeout=30)
+                r = self.session.get(url, timeout=timeout)
                 if r.status_code == 200:
                     self.rate_limited_streak = 0
                     r.encoding = "utf-8"
@@ -348,6 +371,8 @@ class Fetcher:
             except requests.RequestException as exc:
                 last_err = f"{type(exc).__name__}: {exc}"
             backoff = 5 * (2 ** (attempt - 1))
+            if self.deadline and (self.deadline - time.time()) <= backoff + 1:
+                raise RuntimeError("budget temps atteint — nouvelles tentatives au prochain passage")
             log(col("yellow", f"   essai {attempt}/{retries} échoué ({last_err}) — nouvelle tentative dans {backoff}s"))
             time.sleep(backoff)
         raise RuntimeError(last_err or "échec inconnu")
@@ -355,9 +380,12 @@ class Fetcher:
     def item_status(self, domain, item_id):
         """'available' | 'sold' | 'gone' | 'error' — lit la page publique de l'annonce."""
         self.warm_up(domain)
+        timeout = self._timeout(30)
+        if timeout is None:
+            return "error"
         url = f"https://{domain}/items/{item_id}"
         try:
-            r = self.session.get(url, timeout=30)
+            r = self.session.get(url, timeout=timeout)
             if r.status_code == 404:
                 return "gone"
             if r.status_code != 200:
@@ -848,6 +876,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
     cursor = int(state.get("scan_cursor", 0)) % max(1, len(searches))
     ordered = searches[cursor:] + searches[:cursor]
     failed_niches = 0
+    queue_status_checks = 0
     for idx, watch in enumerate(ordered):
         if deadline and time.time() >= deadline:
             log(col("yellow", f"⏱️ Budget temps atteint — « {watch['name']} » et les suivantes seront scannées au prochain passage."))
@@ -1012,10 +1041,14 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
 
         # 3) envoi avec plafonds + file d'attente des candidates bloquées
         queue = state.setdefault("alert_queue", {})
-        # Ne pas purger la file selon son âge : une candidate bloquée par le quota
-        # doit pouvoir partir plus tard. Elle sera retirée après envoi, ou si son
-        # annonce est vérifiée comme vendue/supprimée. Pas de plafond arbitraire :
-        # sinon les candidates les plus anciennes pourraient être perdues.
+        # Une alerte en file doit rester fraîche : une candidate de plus de 5 minutes
+        # est abandonnée plutôt que envoyée lorsque l'article est déjà vendu.
+        # La configuration peut demander un délai plus court, jamais plus long.
+        qfresh = int(cfg.get("queue_fresh_minutes", QUEUE_MAX_AGE_MINUTES))
+        qfresh = max(1, min(qfresh, QUEUE_MAX_AGE_MINUTES))
+        cutoff_fresh = (dt.datetime.now() - dt.timedelta(minutes=qfresh)).isoformat()
+        queue = {k: v for k, v in queue.items() if v.get("queued_at", "") >= cutoff_fresh}
+        state["alert_queue"] = queue
 
         # reconstruire la liste finale : file d'attente de CETTE niche d'abord (FIFO), puis candidates
         planned = []
@@ -1030,7 +1063,6 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                 queue.pop(qid, None)
                 continue
             planned.append((qid, item, qinfo.get("pct"), qinfo.get("sig"), True))
-        current_item_ids = {str(i["id"]) for i in items}
         cand_ids = {c[1]["id"] for c in candidates}
         for score, it, pct, sig in candidates:
             if it["id"] in queue:
@@ -1038,8 +1070,13 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             planned.append((it["id"], it, pct, sig, False))
 
         sent = 0
-        skipped_quota = skipped_quiet = skipped_status = skipped_delivery = 0
+        skipped_quota = skipped_quiet = skipped_status = skipped_delivery = skipped_deadline = 0
         for item_id, it, pct, sig, from_queue in planned:
+            if deadline and time.time() >= deadline:
+                if not from_queue:
+                    queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
+                skipped_deadline += 1
+                continue
             if sent >= int(cfg["max_alerts_per_cycle"]):
                 if not from_queue:
                     queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
@@ -1062,16 +1099,17 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                     queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quiet += 1
                 continue
-            # Une annonce encore dans les résultats du scan est déjà confirmée
-            # en ligne. Pour une ancienne candidate, vérifie avant de notifier.
-            if from_queue and str(item_id) not in current_item_ids:
-                if notifier_fetcher is None:
+            # Toute candidate issue de l'ancienne file est revérifiée immédiatement
+            # avant l'envoi, même si elle réapparaît dans les résultats du scan.
+            if from_queue:
+                if queue_status_checks >= MAX_QUEUE_CHECKS_PER_CYCLE or notifier_fetcher is None:
                     skipped_status += 1
                     continue
+                queue_status_checks += 1
                 status = notifier_fetcher.item_status(
                     it.get("domain") or cfg["domain"], str(item_id))
                 if status == "error":
-                    # Vérification impossible : conserver la candidate pour un prochain essai.
+                    # Vérification impossible : conserver seulement si encore fraîche.
                     skipped_status += 1
                     continue
                 if status != "available":
@@ -1112,7 +1150,9 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             log(col("dim", f"   ({skipped_status} alerte(s) en file non envoyée(s) — annonce indisponible ou vérification impossible)"))
         if skipped_delivery:
             log(col("dim", f"   ({skipped_delivery} alerte(s) conservée(s) — échec de notification, réessai au prochain scan)"))
-        if not sent and not skipped_quota and not skipped_quiet and not skipped_delivery and new_items and not first_run:
+        if skipped_deadline:
+            log(col("dim", f"   ({skipped_deadline} candidate(s) reportée(s) — budget temps atteint)"))
+        if not sent and not skipped_quota and not skipped_quiet and not skipped_delivery and not skipped_deadline and new_items and not first_run:
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
     # ---- balayage des ventes rapides ----
