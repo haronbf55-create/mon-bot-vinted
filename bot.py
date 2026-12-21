@@ -567,11 +567,11 @@ class Notifier:
     def telegram(self, watch, item, median, pct):
         tg = self.cfg["telegram"]
         if not tg.get("enabled") or self.dry_run:
-            return
+            return None
         token, chat_id = tg.get("bot_token", ""), tg.get("chat_id", "")
         if not token or not chat_id:
             self._err("telegram", "bot_token ou chat_id manquant dans config.json")
-            return
+            return False
         caption = build_message(watch, item, median, pct, with_html=True)
         if len(caption) > 1020:
             caption = caption[:1017] + "…"
@@ -596,8 +596,11 @@ class Notifier:
                     timeout=20)
             if r.status_code != 200:
                 self._err("telegram", f"HTTP {r.status_code} — {r.text[:150]}")
+                return False
+            return True
         except requests.RequestException as exc:
             self._err("telegram", str(exc))
+            return False
 
     def telegram_text(self, text):
         tg = self.cfg["telegram"]
@@ -612,11 +615,11 @@ class Notifier:
     def ntfy(self, watch, item, median, pct):
         n = self.cfg["ntfy"]
         if not n.get("enabled") or self.dry_run:
-            return
+            return None
         topic = n.get("topic", "")
         if not topic:
             self._err("ntfy", "topic manquant dans config.json")
-            return
+            return False
         server = n.get("server", "https://ntfy.sh").rstrip("/")
         title = ("🔥 " if pct else "") + f"{watch['name']} — {eur(item['price'])}"
         body = build_message(watch, item, median, pct)
@@ -628,18 +631,21 @@ class Notifier:
                 timeout=15)
             if r.status_code >= 300:
                 self._err("ntfy", f"HTTP {r.status_code} — {r.text[:150]}")
+                return False
+            return True
         except requests.RequestException as exc:
             self._err("ntfy", str(exc))
+            return False
 
     # ----- Discord -----
     def discord(self, watch, item, median, pct):
         d = self.cfg["discord"]
         if not d.get("enabled") or self.dry_run:
-            return
+            return None
         url = d.get("webhook_url", "")
         if not url.startswith("http"):
             self._err("discord", "webhook_url manquant")
-            return
+            return False
         desc = [f"💰 **{eur(item['price'])}**" + (f" ({eur(item['total'])} frais inclus)" if item.get("total") and item["total"] != item["price"] else "")]
         bits = " · ".join(b for b in [item.get("condition"), item.get("brand")] if b)
         if bits:
@@ -657,8 +663,11 @@ class Notifier:
             r = self.session.post(url, json=payload, timeout=15)
             if r.status_code >= 300:
                 self._err("discord", f"HTTP {r.status_code}")
+                return False
+            return True
         except requests.RequestException as exc:
             self._err("discord", str(exc))
+            return False
 
     # ----- ventes rapides (annonce partie en < X minutes) -----
     def fast_sale(self, watch, entry):
@@ -701,42 +710,71 @@ class Notifier:
     def webhook(self, watch, item, median, pct):
         url = self.cfg.get("webhook_url", "")
         if not url or self.dry_run:
-            return
+            return None
         payload = {"watch": watch["name"], "item": item, "median": median,
                    "percent_below_median": pct, "sent_at": today_iso()}
         try:
             r = self.session.post(url, json=payload, timeout=15)
             if r.status_code >= 300:
                 self._err("webhook", f"HTTP {r.status_code}")
+                return False
+            return True
         except requests.RequestException as exc:
             self._err("webhook", str(exc))
+            return False
 
     # ----- notifications système -----
     def system(self, watch, item, median, pct):
         if self.dry_run:
-            return
+            return None
         text = f"{item.get('title')} — {eur(item['price'])}"
-        if self.cfg.get("macos_notify") and shutil.which("osascript"):
-            try:
-                subprocess.run(
-                    ["osascript", "-e",
-                     f'display notification {json.dumps(text)} with title "Vinted — {watch["name"]}" sound name "Ping"'],
-                    timeout=10)
-            except (subprocess.SubprocessError, OSError):
-                pass
-        if self.cfg.get("linux_notify") and shutil.which("notify-send"):
-            try:
-                subprocess.run(["notify-send", f"Vinted — {watch['name']}", text], timeout=10)
-            except (subprocess.SubprocessError, OSError):
-                pass
+        results = []
+        if self.cfg.get("macos_notify"):
+            if not shutil.which("osascript"):
+                self._err("macOS", "osascript introuvable")
+                results.append(False)
+            else:
+                try:
+                    subprocess.run(
+                        ["osascript", "-e",
+                         f'display notification {json.dumps(text)} with title "Vinted — {watch["name"]}" sound name "Ping"'],
+                        check=True, timeout=10)
+                    results.append(True)
+                except (subprocess.SubprocessError, OSError) as exc:
+                    self._err("macOS", str(exc))
+                    results.append(False)
+        if self.cfg.get("linux_notify"):
+            if not shutil.which("notify-send"):
+                self._err("linux", "notify-send introuvable")
+                results.append(False)
+            else:
+                try:
+                    subprocess.run(["notify-send", f"Vinted — {watch['name']}", text],
+                                   check=True, timeout=10)
+                    results.append(True)
+                except (subprocess.SubprocessError, OSError) as exc:
+                    self._err("linux", str(exc))
+                    results.append(False)
+        if not results:
+            return None
+        return any(results)
 
     def send(self, watch, item, median, pct):
         self.console(watch, item, median, pct)
-        self.telegram(watch, item, median, pct)
-        self.ntfy(watch, item, median, pct)
-        self.discord(watch, item, median, pct)
-        self.webhook(watch, item, median, pct)
-        self.system(watch, item, median, pct)
+        results = [
+            self.telegram(watch, item, median, pct),
+            self.ntfy(watch, item, median, pct),
+            self.discord(watch, item, median, pct),
+            self.webhook(watch, item, median, pct),
+            self.system(watch, item, median, pct),
+        ]
+        # Au moins un canal distant réussi suffit. Si tous les canaux sont
+        # désactivés, la console reste le canal normal en mode local.
+        if any(result is True for result in results):
+            return True
+        if any(result is False for result in results):
+            return False
+        return True
 
 
 # --------------------------------------------------------------------------- #
@@ -794,7 +832,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
     if not state.get("seen") and state.get("primed_searches"):
         state["primed_searches"] = []
         state["scan_cursor"] = 0
-        state["alert_queue"] = {}
+        # Conserver les alertes déjà en file : leur annonce sera revérifiée avant envoi.
 
     # budget temps : le cycle rend la main et SAUVEGARDE l'état avant la fin du job
     max_run = int(cfg.get("max_run_seconds", 0) or 0)
@@ -974,13 +1012,10 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
 
         # 3) envoi avec plafonds + file d'attente des candidates bloquées
         queue = state.setdefault("alert_queue", {})
-        qfresh = int(cfg.get("queue_fresh_minutes", cfg.get("alert_dedupe_minutes", 20)))
-        cutoff_fresh = (dt.datetime.now() - dt.timedelta(minutes=qfresh)).isoformat()
-        queue = {k: v for k, v in queue.items() if v.get("queued_at", "") >= cutoff_fresh}
-        # plafond de la file : on garde les plus récentes (max 150) pour limiter la taille du fichier
-        if len(queue) > 150:
-            keep = sorted(queue.items(), key=lambda kv: kv[1].get("queued_at", ""), reverse=True)[:150]
-            queue = dict(keep)
+        # Ne pas purger la file selon son âge : une candidate bloquée par le quota
+        # doit pouvoir partir plus tard. Elle sera retirée après envoi, ou si son
+        # annonce est vérifiée comme vendue/supprimée. Pas de plafond arbitraire :
+        # sinon les candidates les plus anciennes pourraient être perdues.
 
         # reconstruire la liste finale : file d'attente de CETTE niche d'abord (FIFO), puis candidates
         planned = []
@@ -990,7 +1025,12 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             if qinfo.get("sig") in sigs:
                 queue.pop(qid, None)
                 continue
-            planned.append((qid, qinfo.get("item"), qinfo.get("pct"), qinfo.get("sig"), True))
+            item = qinfo.get("item")
+            if not item:
+                queue.pop(qid, None)
+                continue
+            planned.append((qid, item, qinfo.get("pct"), qinfo.get("sig"), True))
+        current_item_ids = {str(i["id"]) for i in items}
         cand_ids = {c[1]["id"] for c in candidates}
         for score, it, pct, sig in candidates:
             if it["id"] in queue:
@@ -998,7 +1038,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             planned.append((it["id"], it, pct, sig, False))
 
         sent = 0
-        skipped_quota = skipped_quiet = 0
+        skipped_quota = skipped_quiet = skipped_status = skipped_delivery = 0
         for item_id, it, pct, sig, from_queue in planned:
             if sent >= int(cfg["max_alerts_per_cycle"]):
                 if not from_queue:
@@ -1022,11 +1062,41 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
                     queue[item_id] = {"item": it, "pct": pct, "sig": sig, "queued_at": today_iso(), "watch": watch["name"]}
                 skipped_quiet += 1
                 continue
-            if not dry_run:
-                notifier.send(watch, it, median, pct)
-                record_alert(state, sig, watch["name"])
-            else:
+            # Une annonce encore dans les résultats du scan est déjà confirmée
+            # en ligne. Pour une ancienne candidate, vérifie avant de notifier.
+            if from_queue and str(item_id) not in current_item_ids:
+                if notifier_fetcher is None:
+                    skipped_status += 1
+                    continue
+                status = notifier_fetcher.item_status(
+                    it.get("domain") or cfg["domain"], str(item_id))
+                if status == "error":
+                    # Vérification impossible : conserver la candidate pour un prochain essai.
+                    skipped_status += 1
+                    continue
+                if status != "available":
+                    # Annonce vendue ou supprimée : ne jamais alerter dessus.
+                    queue.pop(item_id, None)
+                    skipped_status += 1
+                    continue
+            if dry_run:
                 notifier.console(watch, it, median, pct)
+            else:
+                try:
+                    delivered = notifier.send(watch, it, median, pct)
+                except Exception as exc:
+                    # Une erreur de notification ne doit jamais faire perdre la candidate.
+                    log(col("red", f"   ❌ notification impossible : {exc}"))
+                    delivered = False
+                if delivered is False:
+                    # Ne pas enregistrer l'alerte : elle sera retentée depuis la file.
+                    queue.setdefault(item_id, {
+                        "item": it, "pct": pct, "sig": sig,
+                        "queued_at": today_iso(), "watch": watch["name"],
+                    })
+                    skipped_delivery += 1
+                    continue
+                record_alert(state, sig, watch["name"])
             queue.pop(item_id, None)
             sent += 1
             total_new += 1
@@ -1035,10 +1105,14 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
         if sent:
             log(f"   ✅ {sent} alerte(s) envoyée(s)")
         if skipped_quota:
-            log(col("dim", f"   ({skipped_quota} candidate(s) en file d'attente — quota plein, elles partiront au prochain scan si encore fraîches)"))
+            log(col("dim", f"   ({skipped_quota} candidate(s) en file d'attente — quota plein, réessai au prochain scan)"))
         if skipped_quiet:
             log(col("dim", f"   ({skipped_quiet} candidate(s) en attente — heures calmes)"))
-        if not sent and not skipped_quota and not skipped_quiet and new_items and not first_run:
+        if skipped_status:
+            log(col("dim", f"   ({skipped_status} alerte(s) en file non envoyée(s) — annonce indisponible ou vérification impossible)"))
+        if skipped_delivery:
+            log(col("dim", f"   ({skipped_delivery} alerte(s) conservée(s) — échec de notification, réessai au prochain scan)"))
+        if not sent and not skipped_quota and not skipped_quiet and not skipped_delivery and new_items and not first_run:
             log(col("dim", "   (nouvelles annonces filtrées — pas d'alerte)"))
 
     # ---- balayage des ventes rapides ----
