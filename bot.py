@@ -53,8 +53,9 @@ except ImportError:
 #  Constantes
 # --------------------------------------------------------------------------- #
 
-DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+# Vinted/Cloudflare refuse le user-agent Chrome des runners GitHub.
+# Ce user-agent simple est testé et permet la lecture des pages publiques.
+DEFAULT_UA = "Mozilla/5.0"
 
 LANGS = {
     "fr": "fr-FR,fr;q=0.9",
@@ -788,6 +789,13 @@ def purge_state(state, days):
 def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_file=None):
     total_new = 0
 
+    # Répare un amorçage interrompu : si aucune annonce n'a été mémorisée,
+    # les recherches marquées « primed » ne doivent pas bloquer le premier scan.
+    if not state.get("seen") and state.get("primed_searches"):
+        state["primed_searches"] = []
+        state["scan_cursor"] = 0
+        state["alert_queue"] = {}
+
     # budget temps : le cycle rend la main et SAUVEGARDE l'état avant la fin du job
     max_run = int(cfg.get("max_run_seconds", 0) or 0)
     deadline = time.time() + max_run if max_run else None
@@ -823,6 +831,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             return total_new
 
         items = []
+        load_failed = False
         for page in range(1, int(cfg["pages"]) + 1):
             p = dict(params, page=str(page))
             try:
@@ -830,6 +839,7 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             except RuntimeError as exc:
                 log(col("red", f"   ❌ échec de chargement : {exc}"))
                 failed_niches += 1
+                load_failed = True
                 break
             else:
                 failed_niches = 0
@@ -852,6 +862,10 @@ def run_cycle(cfg, state, notifier, cfg_path, prime=False, dry_run=False, log_fi
             if not dry_run:
                 save_state(cfg_path, state)
             return total_new
+
+        # Une recherche en échec ne doit ni être amorcée ni marquer des annonces.
+        if load_failed:
+            continue
 
         # annonces vues lors d'un scan précédent mais absentes de celui-ci :
         # candidates potentielles à la vente rapide (vérification de statut ensuite)
